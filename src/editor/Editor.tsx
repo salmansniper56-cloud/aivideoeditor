@@ -6,8 +6,9 @@ import { applyAudioSettings, createAudioGraph, type AudioGraph } from '../lib/au
 import { buildGroups, captionFrameAt, replaceGroupText, type CaptionGroup } from '../lib/captions'
 import { exportImage, exportVideo, type ExportResult } from '../lib/exporter'
 import { faceFocusXAt } from '../lib/faceTracking'
+import { planIntent } from '../lib/aiPlanner'
 import { buildGrade, neutralAdjustments } from '../lib/looks'
-import { isEmptyIntent, parsePrompt } from '../lib/planner'
+import { isEmptyIntent, type Intent } from '../lib/planner'
 import { aspectRatioOf, drawFrame, outputSize, type FrameOptions, type TitleFrame } from '../lib/renderer'
 import { clamp, formatBytes, formatDuration, formatSeconds, outputToSource, segmentIndexAt, sourceToOutput, totalDuration } from '../lib/time'
 import { createTimeStore } from '../lib/timeStore'
@@ -206,7 +207,18 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
         const ready = await (analysisPromise.current ?? Promise.reject(new Error('Your media is still loading.')))
         const current = live.current.edit
         if (!current) throw new Error('Your media is still loading.')
-        const intent = parsePrompt(text)
+        const reporter = reporterFor(agentId, () => controller.signal.aborted)
+        const planning = reporter.begin('Planning the edit', 'preview')
+        let intent: Intent
+        try {
+          const plan = await planIntent(text, info, current, controller.signal, (detail) => planning.update(detail))
+          intent = plan.intent
+          planning.done(plan.detail)
+        } catch (error) {
+          if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) planning.cancel()
+          else planning.fail(error instanceof Error ? error.message : 'The edit plan could not be created.')
+          throw error
+        }
         if (isEmptyIntent(intent)) {
           finish({
             summary:
@@ -217,7 +229,7 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
           })
           return
         }
-        const result = await executeIntent(intent, current, { media: info, analysis: ready, transcript: live.current.transcript, defaultLanguage: live.current.language, ensureTranscript, signal: controller.signal }, reporterFor(agentId, () => controller.signal.aborted))
+        const result = await executeIntent(intent, current, { media: info, analysis: ready, transcript: live.current.transcript, defaultLanguage: live.current.language, ensureTranscript, signal: controller.signal }, reporter)
         if (controller.signal.aborted) throw new DOMException('Action cancelled', 'AbortError')
         apply(() => result.next)
         setSelected(null)
