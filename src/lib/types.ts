@@ -55,6 +55,11 @@ export interface Transcript {
   task: 'transcribe' | 'translate'
 }
 
+export interface FaceTrackPoint {
+  time: number
+  centerX: number
+}
+
 export interface Adjustments {
   brightness: number
   contrast: number
@@ -69,6 +74,7 @@ export interface EditState {
   fit: FitMode
   /** Horizontal reframing offset for crops, from -1 (left) to 1 (right). */
   focusX: number
+  faceTrack: FaceTrackPoint[] | null
   zoomCuts: boolean
   speed: number
   look: LookId
@@ -78,7 +84,7 @@ export interface EditState {
   audio: { volume: number; normalize: boolean; muted: boolean; enhance: boolean }
 }
 
-export type StepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed'
+export type StepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'cancelled'
 
 export interface AgentStep {
   id: string
@@ -102,7 +108,7 @@ export type ChatMessage =
       steps: AgentStep[]
       summary?: string
       chips?: string[]
-      status: 'working' | 'done' | 'error'
+      status: 'working' | 'done' | 'error' | 'cancelled'
       startedAt: number
       finishedAt?: number
     }

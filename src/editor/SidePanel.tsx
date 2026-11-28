@@ -125,6 +125,7 @@ function EditPanel({ media, edit, analysis, update, onPrompt, working }: SidePan
     ? [
         ['scissors', 'Remove the pauses'],
         ['captions', 'Add bold captions'],
+        ['eye', edit.faceTrack ? 'Stop tracking the face' : 'Track the face in vertical video'],
         ['film', 'Cut it to the best 30 seconds'],
         ['zap', 'Make it viral'],
       ]
@@ -170,8 +171,19 @@ function EditPanel({ media, edit, analysis, update, onPrompt, working }: SidePan
                 { value: 'blur', label: 'Blurred background' },
               ]}
             />
-            {edit.fit === 'crop' && <Slider label="Reframe" value={Math.round(edit.focusX * 100)} min={-100} max={100} format={(value) => (value === 0 ? 'Center' : value < 0 ? `Left ${-value}` : `Right ${value}`)} onChange={(value) => update((draft) => void (draft.focusX = value / 100), 'focus')} />}
+            {edit.fit === 'crop' && <Slider label="Reframe" value={Math.round(edit.focusX * 100)} min={-100} max={100} format={(value) => (value === 0 ? 'Center' : value < 0 ? `Left ${-value}` : `Right ${value}`)} onChange={(value) => update((draft) => { draft.focusX = value / 100; draft.faceTrack = null }, 'focus')} />}
           </>
+        )}
+        {isVideo && edit.faceTrack && (
+          <div className="face-track-status">
+            <span>
+              <Icon name="eye" size={14} />
+              Face tracking · {edit.faceTrack.length} samples
+            </span>
+            <button className="text-button" onClick={() => update((draft) => void (draft.faceTrack = null))}>
+              Stop
+            </button>
+          </div>
         )}
       </Section>
 

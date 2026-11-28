@@ -10,6 +10,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3",
+    "mp4box": "^2.6.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

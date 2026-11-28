@@ -29,6 +29,7 @@ const QUICK_ACTIONS: Record<MediaKind, { icon: IconName; label: string }[]> = {
     { icon: 'scissors', label: 'Remove the pauses' },
     { icon: 'captions', label: 'Add bold captions' },
     { icon: 'crop', label: 'Make it vertical for Reels' },
+    { icon: 'eye', label: 'Track the face in vertical video' },
     { icon: 'film', label: 'Cut it to the best 30 seconds' },
     { icon: 'zoomIn', label: 'Add punch-in zooms' },
     { icon: 'palette', label: 'Give it a cinematic look' },
@@ -59,6 +60,7 @@ function StepIcon({ status }: { status: AgentStep['status'] }) {
   if (status === 'done') return <Icon name="check" size={13} />
   if (status === 'failed') return <Icon name="alert" size={13} />
   if (status === 'skipped') return <Icon name="chevronRight" size={13} />
+  if (status === 'cancelled') return <Icon name="x" size={13} />
   return <i className="step-dot" />
 }
 
@@ -69,7 +71,7 @@ function AgentMessageView({ message, onChip, busy }: { message: AgentMessage; on
   useEffect(() => setOpen(working), [working])
 
   return (
-    <div className={`agent-msg${message.status === 'error' ? ' error' : ''}`}>
+    <div className={`agent-msg${message.status === 'error' ? ' error' : message.status === 'cancelled' ? ' cancelled' : ''}`}>
       <div className="agent-msg-head">
         <span className="agent-dot">
           <Icon name="sparkles" size={11} />
@@ -124,11 +126,12 @@ interface AgentPanelProps {
   quality: Quality
   onQuality: (quality: Quality) => void
   onSend: (text: string) => void
+  onCancel: () => void
   onReplace: (file: File) => void
   onNewProject: () => void
 }
 
-export default function AgentPanel({ messages, working, ready, kind, quality, onQuality, onSend, onReplace, onNewProject }: AgentPanelProps) {
+export default function AgentPanel({ messages, working, ready, kind, quality, onQuality, onSend, onCancel, onReplace, onNewProject }: AgentPanelProps) {
   const [text, setText] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [listening, setListening] = useState(false)
@@ -282,12 +285,19 @@ export default function AgentPanel({ messages, working, ready, kind, quality, on
                 <Icon name="mic" />
               </button>
             )}
-            <button className="send-button" title="Send" disabled={!canSend} onClick={() => send()}>
-              <Icon name="arrowUp" />
-            </button>
+            {working ? (
+              <button className="cancel-task-button" title="Cancel current action" onClick={onCancel}>
+                <Icon name="x" size={14} />
+                Cancel
+              </button>
+            ) : (
+              <button className="send-button" title="Send" disabled={!canSend} onClick={() => send()}>
+                <Icon name="arrowUp" />
+              </button>
+            )}
           </div>
         </div>
-        <p className="composer-note">Edits run on your device · Shift + Enter for a new line</p>
+        <p className="composer-note">{working ? 'An action is running · Cancel any time' : 'Edits run on your device · Shift + Enter for a new line'}</p>
       </div>
       <input
         ref={fileRef}

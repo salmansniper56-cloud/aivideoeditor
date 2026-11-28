@@ -8,6 +8,7 @@ export interface Intent {
   fit?: FitMode
   captions?: { style?: CaptionStyle; language?: string; task?: 'transcribe' | 'translate' }
   captionsOff?: boolean
+  faceTracking?: boolean
   title?: { text?: string }
   titleOff?: boolean
   look?: LookId
@@ -96,6 +97,9 @@ export function parsePrompt(prompt: string): Intent {
   else if (has(text, /\b(landscape|horizontal|widescreen|16\s*[:x/]\s*9|youtube video)\b/)) intent.aspect = '16:9'
   if (has(text, /\b(blur(red)? (background|bg|bars|sides)|no crop|don't crop|do not crop|without cropping|fit (the )?(whole|entire|full) (frame|video)|letterbox)\b/)) intent.fit = 'blur'
   else if (has(text, /\b(fill (the )?(frame|screen)|crop (it|to fill)|full ?screen)\b/)) intent.fit = 'crop'
+
+  if (has(text, /\b(stop|disable|turn off)\s+(face|subject) tracking\b|\b(stop|disable|turn off) tracking (the )?(face|faces|subject)\b/)) intent.faceTracking = false
+  else if (has(text, /\b(face tracking|track (the )?(face|faces|subject)|follow (the )?(face|faces|subject)|keep (the )?(face|subject) centered)\b/)) intent.faceTracking = true
 
   if (has(text, /\b(remove|no|without|turn off|hide|delete|disable)\s+(the\s+|all\s+)?(captions?|subtitles?|subs)\b/)) intent.captionsOff = true
   else if (viral || has(text, /\b(captions?|subtitles?|subs|transcri(be|pt|ption)|words on screen|text on screen|karaoke)\b/)) {

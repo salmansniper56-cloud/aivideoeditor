@@ -157,7 +157,174 @@ function resample(samples: Float32Array, fromRate: number, toRate: number) {
   return output
 }
 
-/** Decodes the file's audio track to 16 kHz mono, or returns null when there is none. */
+interface AudioDecoderConfigLike {
+  codec: string
+  sampleRate: number
+  numberOfChannels: number
+  description?: ArrayBuffer
+}
+
+interface AudioDataLike {
+  numberOfChannels: number
+  numberOfFrames: number
+  sampleRate: number
+  copyTo(destination: Float32Array, options: { planeIndex: number; format: 'f32-planar' }): void
+  close(): void
+}
+
+interface EncodedAudioChunkLike {
+  type: 'key'
+  timestamp: number
+  duration: number
+  data: Uint8Array
+}
+
+interface AudioDecoderLike {
+  configure(config: AudioDecoderConfigLike): void
+  decode(chunk: object): void
+  flush(): Promise<void>
+  close(): void
+}
+
+interface WebCodecsWindow extends Window {
+  AudioDecoder?: {
+    new (init: { output: (data: AudioDataLike) => void; error: (error: Error) => void }): AudioDecoderLike
+    isConfigSupported(config: AudioDecoderConfigLike): Promise<{ supported: boolean; config: AudioDecoderConfigLike }>
+  }
+  EncodedAudioChunk?: new (init: EncodedAudioChunkLike) => object
+}
+
+interface DescriptorLike {
+  data?: Uint8Array
+  findDescriptor(tag: number): unknown
+}
+
+function isDescriptorLike(value: unknown): value is DescriptorLike {
+  return typeof value === 'object' && value !== null && 'findDescriptor' in value && typeof value.findDescriptor === 'function'
+}
+
+function getAacConfig(sample: import('mp4box').Sample) {
+  if (!('boxes' in sample.description) || !Array.isArray(sample.description.boxes)) return null
+  const boxes = sample.description.boxes as { type: string; esd?: unknown }[]
+  const esds = boxes.find((box) => box.type === 'esds')
+  if (!esds || !('esd' in esds) || !isDescriptorLike(esds.esd)) return null
+  const decoderConfig = esds.esd.findDescriptor(4)
+  if (!isDescriptorLike(decoderConfig)) return null
+  const specificInfo = decoderConfig.findDescriptor(5)
+  return isDescriptorLike(specificInfo) && specificInfo.data instanceof Uint8Array ? specificInfo.data : null
+}
+
+async function decodeMp4Audio(data: ArrayBuffer) {
+  const { createFile } = await import('mp4box')
+  const mp4 = createFile(true)
+
+  const extraction = await new Promise<{
+    track: import('mp4box').Track
+    samples: import('mp4box').Sample[]
+  } | null>((resolve, reject) => {
+    let completed = false
+    const finish = (result: { track: import('mp4box').Track; samples: import('mp4box').Sample[] } | null) => {
+      if (completed) return
+      completed = true
+      resolve(result)
+    }
+
+    mp4.onError = (_module, message) => {
+      if (completed) return
+      completed = true
+      reject(new Error(message))
+    }
+    mp4.onReady = (info) => {
+      const track = info.audioTracks[0]
+      if (!track) {
+        finish(null)
+        return
+      }
+
+      const samples: import('mp4box').Sample[] = []
+      mp4.onSamples = (_id, _user, batch) => {
+        samples.push(...batch)
+        if (samples.length >= track.nb_samples) finish({ track, samples })
+      }
+      mp4.setExtractionOptions(track.id, null, { nbSamples: 512 })
+      mp4.start()
+    }
+
+    const input = data.slice(0) as ArrayBuffer & { fileStart: number }
+    input.fileStart = 0
+    mp4.appendBuffer(input)
+    mp4.flush()
+  })
+
+  if (!extraction) return null
+  const { track, samples } = extraction
+  if (!track || !samples.length || !track.codec.startsWith('mp4a.40') || !track.audio) return null
+  const AudioDecoder = (window as WebCodecsWindow).AudioDecoder
+  const EncodedAudioChunk = (window as WebCodecsWindow).EncodedAudioChunk
+  const description = getAacConfig(samples[0])
+  if (!AudioDecoder || !EncodedAudioChunk || !description) return null
+
+  const config: AudioDecoderConfigLike = {
+    codec: track.codec,
+    sampleRate: track.audio.sample_rate,
+    numberOfChannels: track.audio.channel_count,
+    description: description.slice().buffer,
+  }
+  const support = await AudioDecoder.isConfigSupported(config)
+  if (!support.supported) return null
+
+  const decoded: Float32Array[] = []
+  let sampleRate = config.sampleRate
+  let decodeError: Error | null = null
+  const decoder = new AudioDecoder({
+    output: (frame) => {
+      try {
+        sampleRate = frame.sampleRate
+        const channels = Array.from({ length: frame.numberOfChannels }, (_, channel) => {
+          const samples = new Float32Array(frame.numberOfFrames)
+          frame.copyTo(samples, { planeIndex: channel, format: 'f32-planar' })
+          return samples
+        })
+        const mono = new Float32Array(frame.numberOfFrames)
+        for (const channel of channels) {
+          for (let index = 0; index < mono.length; index++) mono[index] += channel[index] / channels.length
+        }
+        decoded.push(mono)
+      } catch (error) {
+        decodeError = error instanceof Error ? error : new Error(String(error))
+      } finally {
+        frame.close()
+      }
+    },
+    error: (error) => {
+      decodeError = error
+    },
+  })
+  try {
+    decoder.configure(support.config)
+    for (const sample of samples) {
+      if (!sample.data) throw new Error('The MP4 audio sample is empty.')
+      const timestamp = Math.round((sample.cts / sample.timescale) * 1_000_000)
+      const duration = Math.round((sample.duration / sample.timescale) * 1_000_000)
+      decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp, duration, data: sample.data }))
+    }
+    await decoder.flush()
+    if (decodeError) throw decodeError
+  } finally {
+    decoder.close()
+  }
+
+  const length = decoded.reduce((total, chunk) => total + chunk.length, 0)
+  const mono = new Float32Array(length)
+  let offset = 0
+  for (const chunk of decoded) {
+    mono.set(chunk, offset)
+    offset += chunk.length
+  }
+  return resample(mono, sampleRate, ANALYSIS_SAMPLE_RATE)
+}
+
+/** Decodes supported local audio to 16 kHz mono, or returns null when unavailable. */
 export async function decodeAudio(file: File): Promise<Float32Array | null> {
   if (file.size > 1_500_000_000) return null
   const data = await file.arrayBuffer()
@@ -178,7 +345,14 @@ export async function decodeAudio(file: File): Promise<Float32Array | null> {
       if (buffer.length < 2) return null
       return resample(mixToMono(buffer), buffer.sampleRate, ANALYSIS_SAMPLE_RATE)
     } catch {
-      // Try the next decoder; files without an audio track fail every attempt.
+      // Try another built-in decoder before the container-specific fallback.
+    }
+  }
+  if (/\.(mp4|m4v|mov|m4a)$/i.test(file.name)) {
+    try {
+      return await decodeMp4Audio(data)
+    } catch {
+      // Unsupported MP4 audio codecs continue through the existing no-audio path.
     }
   }
   return null

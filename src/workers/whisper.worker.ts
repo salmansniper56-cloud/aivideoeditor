@@ -2,7 +2,7 @@
 // from Hugging Face and cached by the browser; audio never leaves the device.
 // The fully bundled browser build; the `.web` builds expect a bundler to resolve onnxruntime-web.
 const TRANSFORMERS_URL: string = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js'
-const MODEL_ID = 'onnx-community/whisper-base_timestamped'
+const MODEL_ID = 'onnx-community/whisper-tiny_timestamped'
 
 interface TranscribeRequest {
   id: number

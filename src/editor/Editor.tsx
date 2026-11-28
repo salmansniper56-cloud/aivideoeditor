@@ -5,6 +5,7 @@ import { computePeaks, computeRms, decodeAudio, detectSilences, loudnessProfile,
 import { applyAudioSettings, createAudioGraph, type AudioGraph } from '../lib/audioGraph'
 import { buildGroups, captionFrameAt, replaceGroupText, type CaptionGroup } from '../lib/captions'
 import { exportImage, exportVideo, type ExportResult } from '../lib/exporter'
+import { faceFocusXAt } from '../lib/faceTracking'
 import { buildGrade, neutralAdjustments } from '../lib/looks'
 import { isEmptyIntent, parsePrompt } from '../lib/planner'
 import { aspectRatioOf, drawFrame, outputSize, type FrameOptions, type TitleFrame } from '../lib/renderer'
@@ -104,6 +105,7 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
   const workspaceRef = useRef<HTMLDivElement>(null)
   const coalesceRef = useRef<{ key?: string; at: number }>({ at: 0 })
   const workingRef = useRef(false)
+  const actionController = useRef<AbortController | null>(null)
   const exportingRef = useRef(false)
   const edit = history.stack[history.index] as EditState | undefined
   const isVideo = media?.kind === 'video'
@@ -167,16 +169,22 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
           done: (detail) => set(detail === undefined ? { status: 'done' } : { status: 'done', detail }),
           skip: (detail) => set({ status: 'skipped', detail }),
           fail: (detail) => set({ status: 'failed', detail }),
+          cancel: () =>
+            patchAgent(messageId, (message) => ({
+              ...message,
+              steps: message.steps.map((step) => (step.id === stepId ? { ...step, status: 'cancelled', detail: 'Cancelled' } : step)),
+            })),
         }
       },
     }),
     [patchAgent],
   )
 
-  const ensureTranscript = useCallback(async (lang: string, task: 'transcribe' | 'translate', onProgress: (detail: string) => void) => {
+  const ensureTranscript = useCallback(async (lang: string, task: 'transcribe' | 'translate', onProgress: (detail: string) => void, signal: AbortSignal) => {
     const audio = live.current.analysis?.audio
     if (!audio) throw new Error('There is no audio to transcribe.')
-    const words = await transcribeAudio(audio, lang, task, onProgress)
+    const words = await transcribeAudio(audio, lang, task, onProgress, signal)
+    if (signal.aborted) throw new DOMException('Transcription cancelled', 'AbortError')
     const next: Transcript = { words, language: lang, task }
     setTranscript(next)
     return next
@@ -190,6 +198,8 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
       workingRef.current = true
       setWorking(true)
       const agentId = uid()
+      const controller = new AbortController()
+      actionController.current = controller
       setMessages((list) => [...list, { id: uid(), role: 'user', text }, { id: agentId, role: 'agent', heading: '', groupLabel: 'Edited in timeline', steps: [], status: 'working', startedAt: Date.now() }])
       const finish = (changes: Partial<AgentMessage>) => patchAgent(agentId, (message) => ({ ...message, status: 'done', finishedAt: Date.now(), ...changes }))
       try {
@@ -201,19 +211,25 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
           finish({
             summary:
               info.kind === 'video'
-                ? 'I can remove pauses, cut to a target length, add word-timed captions, reframe for TikTok, Reels or YouTube, punch in on cuts, change the speed, clean up the audio, add a hook title and grade the color. Try one of these:'
+                ? 'I can remove pauses, cut to a target length, add word-timed captions, track a face through a moving crop, reframe for TikTok, Reels or YouTube, punch in on cuts, change the speed, clean up the audio, add a hook title and grade the color. Try one of these:'
                 : 'For photos I can apply a look, crop for any platform, adjust light and color, and add a title. Try one of these:',
             chips: suggestionChips(info, current, ready),
           })
           return
         }
-        const result = await executeIntent(intent, current, { media: info, analysis: ready, transcript: live.current.transcript, defaultLanguage: live.current.language, ensureTranscript }, reporterFor(agentId))
+        const result = await executeIntent(intent, current, { media: info, analysis: ready, transcript: live.current.transcript, defaultLanguage: live.current.language, ensureTranscript, signal: controller.signal }, reporterFor(agentId, () => controller.signal.aborted))
+        if (controller.signal.aborted) throw new DOMException('Action cancelled', 'AbortError')
         apply(() => result.next)
         setSelected(null)
         finish({ summary: result.summary, chips: result.chips })
       } catch (error) {
-        finish({ status: 'error', summary: error instanceof Error ? error.message : 'Something went wrong.' })
+        if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+          finish({ status: 'cancelled', summary: 'Cancelled. You can continue editing or start another action.' })
+        } else {
+          finish({ status: 'error', summary: error instanceof Error ? error.message : 'Something went wrong.' })
+        }
       } finally {
+        if (actionController.current === controller) actionController.current = null
         workingRef.current = false
         setWorking(false)
         setCursor(null)
@@ -352,6 +368,7 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
       })
 
     return () => {
+      actionController.current?.abort()
       cancelled = true
       // Revoke only after in-flight probes settle, so cancelled loads don't hit a dead URL.
       void work.catch(() => undefined).finally(() => URL.revokeObjectURL(url))
@@ -587,14 +604,17 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
       }
       return {
         fit: current.fit,
-        focusX: current.focusX,
+        focusX:
+          current.faceTrack?.length && media
+            ? faceFocusXAt(current.faceTrack, sourceTime, media.width, media.height, aspectRatioOf(current.aspect, media.width, media.height))
+            : current.focusX,
         zoom: current.zoomCuts && index % 2 === 1 ? 1.15 : 1,
         grade,
         caption: video && current.captions.enabled && groups.length ? captionFrameAt(groups, sourceTime, current.captions.style, current.captions.position) : null,
         title,
       }
     },
-    [edit, grade, groups, media?.kind],
+    [edit, grade, groups, media],
   )
 
   const renderExport = useCallback(
@@ -645,7 +665,7 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
 
   return (
     <div className="editor">
-      <AgentPanel messages={messages} working={working} ready={ready} kind={media?.kind ?? null} quality={quality} onQuality={setQuality} onSend={(text) => void runAgent(text)} onReplace={onReplace} onNewProject={onExit} />
+      <AgentPanel messages={messages} working={working} ready={ready} kind={media?.kind ?? null} quality={quality} onQuality={setQuality} onSend={(text) => void runAgent(text)} onCancel={() => actionController.current?.abort()} onReplace={onReplace} onNewProject={onExit} />
 
       <div className="workspace" ref={workspaceRef}>
         <header className="workbar">

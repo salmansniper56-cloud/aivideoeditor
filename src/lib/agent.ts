@@ -1,7 +1,9 @@
 import { detectSilences, keepSegmentsFromSilences, selectHighlights } from './analysis'
 import { buildGroups } from './captions'
+import { trackFaces } from './faceTracking'
 import { lookName } from './looks'
 import { languageName, type Intent } from './planner'
+import { aspectRatioOf } from './renderer'
 import { clamp, formatDuration, formatSeconds, normalizeRanges, totalDuration } from './time'
 import type { Analysis, EditState, MediaInfo, Range, Transcript, Word } from './types'
 
@@ -12,6 +14,7 @@ export interface StepHandle {
   done(detail?: string): void
   skip(detail: string): void
   fail(detail: string): void
+  cancel(): void
 }
 
 export interface StepReporter {
@@ -23,7 +26,8 @@ export interface AgentContext {
   analysis: Analysis
   transcript: Transcript | null
   defaultLanguage: string
-  ensureTranscript: (language: string, task: 'transcribe' | 'translate', onProgress: (detail: string) => void) => Promise<Transcript>
+  ensureTranscript: (language: string, task: 'transcribe' | 'translate', onProgress: (detail: string) => void, signal: AbortSignal) => Promise<Transcript>
+  signal: AbortSignal
 }
 
 export interface AgentResult {
@@ -32,7 +36,22 @@ export interface AgentResult {
   chips: string[]
 }
 
-const pause = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(new DOMException('Action cancelled', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+
+const throwIfAborted = (signal: AbortSignal) => {
+  if (signal.aborted) throw new DOMException('Action cancelled', 'AbortError')
+}
 
 export function initialEditState(media: MediaInfo): EditState {
   return {
@@ -40,6 +59,7 @@ export function initialEditState(media: MediaInfo): EditState {
     aspect: 'original',
     fit: 'crop',
     focusX: 0,
+    faceTrack: null,
     zoomCuts: false,
     speed: 1,
     look: 'original',
@@ -124,6 +144,7 @@ export function suggestionChips(media: MediaInfo, edit: EditState, analysis: Ana
   if (media.kind === 'video') {
     if (analysis?.hasAudio && edit.segments.length <= 1 && (analysis.silences.length ?? 0) > 0) chips.push('Remove the pauses')
     if (analysis?.hasAudio && !edit.captions.enabled) chips.push('Add bold captions')
+    if (!edit.faceTrack) chips.push('Track the face in vertical video')
     if (edit.aspect === 'original' && media.width >= media.height) chips.push('Make it vertical for Reels')
     if (!edit.zoomCuts) chips.push('Add punch-in zooms')
     if (media.duration > 40 && totalDuration(edit.segments) > 35) chips.push('Cut it to the best 30 seconds')
@@ -138,7 +159,7 @@ export function suggestionChips(media: MediaInfo, edit: EditState, analysis: Ana
 
 /** Executes a parsed request step by step, reporting progress like a working editor. */
 export async function executeIntent(intent: Intent, current: EditState, ctx: AgentContext, report: StepReporter): Promise<AgentResult> {
-  const { media, analysis } = ctx
+  const { media, analysis, signal } = ctx
   const isVideo = media.kind === 'video'
   let next: EditState = structuredClone(current)
   let transcript = ctx.transcript
@@ -163,19 +184,29 @@ export async function executeIntent(intent: Intent, current: EditState, ctx: Age
         notes.push(`${label} didn’t finish: ${detail.replace(/\.?$/, '.')}`)
         handle.fail(detail)
       },
+      cancel: () => {
+        settled = true
+        handle.cancel()
+      },
     }
     const started = performance.now()
     try {
+      throwIfAborted(signal)
       await work(step)
+      throwIfAborted(signal)
       if (!settled) step.done()
     } catch (error) {
+      if (signal.aborted) {
+        step.cancel()
+        throw error
+      }
       step.fail(error instanceof Error ? error.message : 'Something went wrong')
     }
     const elapsed = performance.now() - started
-    if (elapsed < 280) await pause(280 - elapsed)
+    if (elapsed < 280) await pause(280 - elapsed, signal)
   }
 
-  const videoOnly = intent.removePauses || intent.targetDuration || intent.highlights || intent.captions || intent.captionsOff || intent.zoom !== undefined || intent.speed || intent.mute || intent.unmute || intent.volume || intent.normalize || intent.enhanceAudio || intent.restoreCuts
+  const videoOnly = intent.removePauses || intent.targetDuration || intent.highlights || intent.captions || intent.captionsOff || intent.faceTracking !== undefined || intent.zoom !== undefined || intent.speed || intent.mute || intent.unmute || intent.volume || intent.normalize || intent.enhanceAudio || intent.restoreCuts
   if (!isVideo && videoOnly) notes.push('Pacing, captions, speed and audio edits apply to videos, so I focused on the visual changes.')
 
   if (intent.reset) {
@@ -235,6 +266,38 @@ export async function executeIntent(intent: Intent, current: EditState, ctx: Age
       else if (aspect === '9:16' && media.width > media.height * 1.5 && !transcript?.words.length && analysis.speechRatio < 0.3) next.fit = 'blur'
       step.done(next.fit === 'blur' ? 'Full frame with a blurred background fill' : 'Centered crop that fills the frame')
       actions.push(`reframed it to ${aspect}${next.fit === 'blur' ? ' with a blurred background' : ''}`)
+    })
+  }
+
+  if (isVideo && intent.faceTracking === false) {
+    await run('Stopping face tracking', 'video', (step) => {
+      next.faceTrack = null
+      step.done('Automatic reframing turned off')
+      actions.push('stopped face tracking')
+    })
+  } else if (isVideo && intent.faceTracking === true) {
+    await run('Tracking the face', 'video', async (step) => {
+      step.update('Loading the on-device face detector')
+      const points = await trackFaces(
+        media.url,
+        media.duration,
+        signal,
+        (done, total) => step.update(`Tracking faces · ${done} of ${total} frames`),
+        (status) => step.update(status),
+      )
+      throwIfAborted(signal)
+      if (!points.length) {
+        notes.push('No face was detected in the sampled frames.')
+        return step.skip('No face was detected in the sampled frames')
+      }
+      next.faceTrack = points
+      if (next.aspect === 'original' && media.width > media.height * 1.15) {
+        next.aspect = '9:16'
+      }
+      if (Math.abs(media.width / media.height - aspectRatioOf(next.aspect, media.width, media.height)) > 0.02) next.fit = 'crop'
+      step.done(`Tracked a face in ${points.length} frames · crop follows movement`)
+      actions.push(`tracked the face across ${points.length} video moments`)
+      if (next.aspect === '9:16') actions.push('reframed the video vertically')
     })
   }
 
@@ -299,7 +362,7 @@ export async function executeIntent(intent: Intent, current: EditState, ctx: Age
     await run('Transcribing speech', 'captions', async (step) => {
       if (!analysis.hasAudio || !analysis.audio) return step.skip('No speech to transcribe')
       if (transcript && transcript.language === language && transcript.task === task) return step.done(`Using existing transcript · ${transcript.words.length} words`)
-      transcript = await ctx.ensureTranscript(language, task, (detail) => step.update(detail))
+      transcript = await ctx.ensureTranscript(language, task, (detail) => step.update(detail), signal)
       if (!transcript.words.length) return step.done('No speech detected')
       step.done(`${transcript.words.length} words · ${task === 'translate' ? 'translated to English' : languageName(language)}`)
     })

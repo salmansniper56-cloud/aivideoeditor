@@ -14,7 +14,8 @@ interface WorkerMessage {
 }
 
 /** Transcribes 16 kHz mono audio with word-level timestamps in a background worker. */
-export function transcribeAudio(audio: Float32Array, language: string, task: 'transcribe' | 'translate', onProgress: (detail: string) => void) {
+export function transcribeAudio(audio: Float32Array, language: string, task: 'transcribe' | 'translate', onProgress: (detail: string) => void, signal: AbortSignal) {
+  if (signal.aborted) return Promise.reject(new DOMException('Transcription cancelled', 'AbortError'))
   worker ??= new Worker(new URL('../workers/whisper.worker.ts', import.meta.url), { type: 'module' })
   const id = nextId++
   const files = new Map<string, { loaded: number; total: number }>()
@@ -26,11 +27,18 @@ export function transcribeAudio(audio: Float32Array, language: string, task: 'tr
     const cleanup = () => {
       active.removeEventListener('message', onMessage)
       active.removeEventListener('error', onError)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      cleanup()
+      active.terminate()
+      if (worker === active) worker = null
+      reject(new DOMException('Transcription cancelled', 'AbortError'))
     }
     const onError = () => {
       cleanup()
-      worker?.terminate()
-      worker = null
+      active.terminate()
+      if (worker === active) worker = null
       reject(new Error('The speech model could not start in this browser.'))
     }
     const onMessage = ({ data }: MessageEvent<WorkerMessage>) => {
@@ -62,6 +70,7 @@ export function transcribeAudio(audio: Float32Array, language: string, task: 'tr
     }
     active.addEventListener('message', onMessage)
     active.addEventListener('error', onError)
+    signal.addEventListener('abort', onAbort, { once: true })
     const copy = audio.slice()
     active.postMessage({ id, audio: copy, language, task }, [copy.buffer])
   })
