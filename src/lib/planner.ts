@@ -143,7 +143,8 @@ export function parsePrompt(prompt: string): Intent {
   else if (has(text, /\b(mute|no (audio|sound)|remove (the )?(audio|sound)|without (audio|sound)|make it silent)\b/)) intent.mute = true
   if (has(text, /\b(louder|boost (the )?(audio|volume|sound)|increase (the )?volume|turn (it )?up|volume up)\b/)) intent.volume = 1.5
   else if (has(text, /\b(quieter|lower (the )?volume|turn (it )?down|reduce (the )?volume|volume down|softer)\b/)) intent.volume = 0.6
-  if (has(text, /\b(clean (up )?(the )?(audio|voice|sound)|enhance (the )?(audio|voice|sound)|(remove|reduce) (the )?(background )?noise|denoise|clearer (audio|voice)|studio sound|better audio|improve (the )?(audio|sound))\b/)) {
+  const distortionWithAudio = has(text, /\b(distort(?:ion|ions|ed)|clipp(?:ing|ed)|crackl(?:e|ing)|static)\b/) && has(text, /\b(audio|sound|voice|speech)\b/)
+  if (distortionWithAudio || has(text, /\b(clean (up )?(the )?(audio|voice|sound)|clean (up )?(the )?(background )?noise|enhance (the )?(audio|voice|sound)|(remove|reduce) (the )?(background )?noise|denoise|clearer (audio|voice)|studio sound|better audio|improve (the )?(audio|sound))\b/)) {
     intent.enhanceAudio = true
     intent.normalize = true
   }

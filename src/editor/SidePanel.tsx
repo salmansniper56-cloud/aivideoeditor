@@ -371,7 +371,7 @@ function AudioPanel({ edit, analysis, update, normalizeGain }: SidePanelProps) {
         <Toggle label="Mute" checked={edit.audio.muted} onChange={(checked) => update((draft) => void (draft.audio.muted = checked))} />
         <Slider label="Volume" value={Math.round(edit.audio.volume * 100)} min={0} max={200} disabled={edit.audio.muted} format={(value) => `${value}%`} onChange={(value) => update((draft) => void (draft.audio.volume = value / 100), 'volume')} />
         <Toggle label="Normalize" description={`Brings speech to a consistent level (${gainDb >= 0 ? '+' : ''}${gainDb.toFixed(1)} dB)`} checked={edit.audio.normalize} onChange={(checked) => update((draft) => void (draft.audio.normalize = checked))} />
-        <Toggle label="Voice cleanup" description="Low-cut filter and gentle compression" checked={edit.audio.enhance} onChange={(checked) => update((draft) => void (draft.audio.enhance = checked))} />
+        <Toggle label="Voice cleanup" description="High-pass filter and gentle compression; cannot restore clipped audio" checked={edit.audio.enhance} onChange={(checked) => update((draft) => void (draft.audio.enhance = checked))} />
       </Section>
       {analysis && (
         <Section title="Analysis">

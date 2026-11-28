@@ -343,7 +343,7 @@ export async function executeIntent(intent: Intent, current: EditState, ctx: Age
         changes.push('levels normalized')
       }
       step.done(capitalize(changes.join(' · ')))
-      actions.push(intent.mute ? 'muted the audio' : intent.enhanceAudio ? 'cleaned up and leveled the voice' : intent.normalize ? 'balanced the audio levels' : intent.unmute ? 'turned the audio back on' : 'adjusted the volume')
+      actions.push(intent.mute ? 'muted the audio' : intent.enhanceAudio ? `applied voice cleanup${intent.normalize ? ' and normalized the levels' : ''}; clipped audio may remain distorted` : intent.normalize ? 'balanced the audio levels' : intent.unmute ? 'turned the audio back on' : 'adjusted the volume')
     })
   }
 

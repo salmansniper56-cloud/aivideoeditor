@@ -19,7 +19,7 @@ npm run build
 
 ## NVIDIA Nemotron agent (optional)
 
-The editor can use `nvidia/nemotron-3-ultra-550b-a55b` through NVIDIA's OpenAI-compatible API. The browser sends the prompt and limited editor metadata to the local API server; video, audio, and image files are not sent. The server validates the model's plan against FrameCut's supported edit operations before the editor applies it. Without a configured API server, the existing local planner remains available.
+The editor can use `nvidia/nemotron-3-ultra-550b-a55b` through NVIDIA's OpenAI-compatible API. The browser sends the prompt and limited editor metadata to the local API server; video, audio, and image files are not sent. The server validates the model's plan against FrameCut's supported edit operations before the editor applies it. Without a configured API server, the existing local planner remains available. The planner uses built-in editor operations; it does not download or run arbitrary skills.
 
 1. Copy `.env.example` to `.env` and set `NVIDIA_API_KEY` to a newly rotated key. Never put the key in frontend code or commit `.env`.
 2. In one terminal, run `npm run api`.
@@ -32,6 +32,7 @@ The API server binds to localhost, accepts planning requests only from a local F
 - Import a local video or image and analyze it in the browser.
 - Extract AAC audio from MP4/MOV files locally with WebCodecs when the browser supports the codec.
 - Prompt the local editor to remove pauses, choose highlights, reframe, add word-timed captions, title clips, change pacing, grade color, and adjust audio.
+- Apply basic audio cleanup (high-pass filtering and gentle compression); this cannot reconstruct audio that was clipped or otherwise permanently damaged.
 - Track a detected face locally and animate the crop to follow it through the video.
 - Edit timeline segments, captions, titles, color, and audio with undo/redo.
 - Preview and export photo/video edits in browser-supported formats.
