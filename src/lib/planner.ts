@@ -2,6 +2,7 @@ import type { AspectId, CaptionStyle, FitMode, LookId } from './types'
 
 export interface Intent {
   removePauses?: { minSilence: number; aggressive: boolean }
+  removeFillers?: boolean
   targetDuration?: number
   highlights?: boolean
   aspect?: AspectId
@@ -58,6 +59,10 @@ const UNSUPPORTED: [RegExp, string][] = [
   [/\b(b-?roll|stock (footage|videos?|clips?|images?|photos?))\b/, 'stock footage'],
   [/\b(avatars?)\b/, 'AI avatars'],
   [/\b(generate (a |an |new )?(video|image|scene|clip|shot)s?|text[- ]to[- ]video|ai[- ]generated (video|footage|images?))\b/, 'generative video'],
+  [/\b(last take|final take|script[- ]aligned|match (the )?(spoken (words|dialogue)|transcript) to (the )?script|edit (the )?(video|footage) against (the )?(provided |following )?script)\b/, 'script-based take selection'],
+  [/\b(storyboards?|shot[- ]by[- ]shot (plans?|boards?)|storyboard variations?)\b/, 'storyboard generation'],
+  [/\b(higgsfield|relight(ing)?|change the camera angle|new camera angle)\b/, 'generative video transformations'],
+  [/\b(save (this )?(workflow|edit style) as (a )?skill|create (a )?(personal )?(video[- ]editing )?skill)\b/, 'saving reusable editing skills'],
   [/\b(remove (the )?background(?! noise)|background removal|green ?screen|replace (the )?background|remove (the )?(objects?|person|people|watermarks?|logos?)|erase)\b/, 'background and object removal'],
   [/\b(transitions?|crossfades?|wipes?)\b/, 'transitions'],
   [/\b(stickers?|emojis?|gifs?)\b/, 'stickers and emojis'],
@@ -76,12 +81,13 @@ export function parsePrompt(prompt: string): Intent {
   const viral = has(text, /\b(viral|crazy|engaging|hype|energetic|exciting|dynamic edit|tiktok style|reels? style|shorts style|mr ?beast|hormozi|fast[- ]paced|snappy|punchy)\b/)
   const pacing = has(
     text,
-    /\b(silences?|silent parts|pauses?|dead air|gaps?|tighten|jump ?cuts?|boring|useless|unnecessary|filler|ums?|uhs?|awkward|remove (the )?(useless|boring|unnecessary|empty) (parts?|bits?|sections?|moments?))\b/,
+    /\b(silences?|silent parts|pauses?|dead air|gaps?|tighten|jump ?cuts?|boring|useless|unnecessary|awkward|remove (the )?(useless|boring|unnecessary|empty) (parts?|bits?|sections?|moments?))\b/,
   )
   if (viral || pacing) {
     const aggressive = viral || has(text, /\b(aggressive|tight|tighter|fast|snappy|every pause|all (the )?pauses)\b/)
     intent.removePauses = { aggressive, minSilence: aggressive ? 0.3 : 0.5 }
   }
+  if (has(text, /\b(remove|cut|delete|trim)\b.{0,50}\b(fillers?|filler words?|verbal fillers?|ums?|uhs?|ers?|erm|hmm+|mm+)\b/)) intent.removeFillers = true
 
   const durationMatch = text.match(/(\d+(?:\.\d+)?)\s*-?\s*(seconds?|secs?|sec|s|minutes?|mins?|min|m)\b/)
   if (durationMatch) {

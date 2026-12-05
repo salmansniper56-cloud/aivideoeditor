@@ -9,7 +9,7 @@ const STEPS: { n: string; icon: IconName; title: string; body: string }[] = [
   { n: '03', icon: 'download', title: 'Export', body: 'Review on the semantic timeline, refine with follow-ups, and export the finished file.' },
 ]
 
-export default function Landing({ onStart }: { onStart: (file: File, prompt: string) => void }) {
+export default function Landing({ onStart, onAutoEdit }: { onStart: (file: File, prompt: string) => void; onAutoEdit: () => void }) {
   const input = useRef<HTMLInputElement>(null)
   const [prompt, setPrompt] = useState('')
   const [dragging, setDragging] = useState(false)
@@ -47,6 +47,10 @@ export default function Landing({ onStart }: { onStart: (file: File, prompt: str
           </a>
           <a href="#showcase">Showcase</a>
           <a href="#how-it-works">How it works</a>
+          <button className="nav-auto-edit" onClick={onAutoEdit}>
+            <Icon name="wand" size={14} />
+            AI Auto Edit
+          </button>
         </div>
         <button className="launch-button" onClick={() => input.current?.click()}>
           Start creating <Icon name="arrowRight" size={14} />
@@ -132,6 +136,16 @@ export default function Landing({ onStart }: { onStart: (file: File, prompt: str
                 ))}
               </div>
             </div>
+            <button className="auto-edit-cta" onClick={onAutoEdit}>
+              <span>
+                <Icon name="layers" size={18} />
+              </span>
+              <span>
+                <b>Have several clips? Try AI Auto Edit</b>
+                <small>Upload many clips, photos and music — NVIDIA NIM models arrange and edit the whole video from one prompt.</small>
+              </span>
+              <Icon name="arrowRight" size={16} />
+            </button>
             {error && (
               <p className="upload-error" role="alert">
                 <Icon name="alert" size={14} />

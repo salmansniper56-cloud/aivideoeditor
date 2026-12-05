@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { cleanupOldProjects, handleAutoEdit } from './autoedit/projects.mjs'
 
 const port = Number(process.env.NVIDIA_API_PORT || 3001)
 const model = process.env.NVIDIA_MODEL_ID || 'nvidia/nemotron-3-ultra-550b-a55b'
@@ -53,7 +54,7 @@ function isLocalOrigin(value) {
 function validateIntent(value) {
   if (!isRecord(value)) return false
   const allowed = new Set([
-    'removePauses', 'targetDuration', 'highlights', 'aspect', 'fit', 'captions', 'captionsOff',
+    'removePauses', 'removeFillers', 'targetDuration', 'highlights', 'aspect', 'fit', 'captions', 'captionsOff',
     'faceTracking', 'title', 'titleOff', 'look', 'zoom', 'speed', 'volume', 'mute', 'unmute',
     'normalize', 'enhanceAudio', 'restoreCuts', 'reset', 'unsupported',
   ])
@@ -62,6 +63,7 @@ function validateIntent(value) {
   if (value.removePauses !== undefined && (!isRecord(value.removePauses) || !isFiniteNumber(value.removePauses.minSilence, 0.1, 10) || typeof value.removePauses.aggressive !== 'boolean')) return false
   if (value.targetDuration !== undefined && !isFiniteNumber(value.targetDuration, 3, 3600)) return false
   if (value.highlights !== undefined && typeof value.highlights !== 'boolean') return false
+  if (value.removeFillers !== undefined && typeof value.removeFillers !== 'boolean') return false
   if (value.aspect !== undefined && !allowedAspects.includes(value.aspect)) return false
   if (value.fit !== undefined && !allowedFits.includes(value.fit)) return false
   if (value.captions !== undefined) {
@@ -81,7 +83,7 @@ function validateIntent(value) {
 }
 
 function plannerMessages(prompt, context) {
-  const system = `You are FrameCut's edit planner. Turn the user's request into a safe plan for existing editor operations. Do not claim to edit media yourself, download skills, execute code, or invent capabilities. Use only these operations: removePauses {minSilence, aggressive}, targetDuration (seconds), highlights, aspect (original|16:9|9:16|1:1|4:5), fit (crop|blur), captions {style (bold|highlight|clean), language (ISO 639-1 code), task (transcribe|translate)}, captionsOff, faceTracking (boolean), title {text}, titleOff, look (original|enhance|cinematic|warm|cool|vintage|mono|vibrant|moody), zoom (boolean), speed (0.5–3), volume (0.1–2), mute, unmute, normalize, enhanceAudio, restoreCuts, reset. For requests to reduce audio distortion, clipping, crackling, or static, use enhanceAudio:true and normalize:true. This applies a high-pass filter and gentle compression; do not promise full restoration of damaged or clipped audio. For requests outside these operations, put a short capability label in unsupported. Return ONLY JSON shaped like {"intent":{"unsupported":[]}}; include only requested fields, and always include unsupported.`
+  const system = `You are FrameCut's edit planner. Turn the user's request into a safe plan for existing editor operations. Do not claim to edit media yourself, download skills, execute code, or invent capabilities. Use only these operations: removePauses {minSilence, aggressive}, removeFillers (boolean), targetDuration (seconds), highlights, aspect (original|16:9|9:16|1:1|4:5), fit (crop|blur), captions {style (bold|highlight|clean), language (ISO 639-1 code), task (transcribe|translate)}, captionsOff, faceTracking (boolean), title {text}, titleOff, look (original|enhance|cinematic|warm|cool|vintage|mono|vibrant|moody), zoom (boolean), speed (0.5–3), volume (0.1–2), mute, unmute, normalize, enhanceAudio, restoreCuts, reset. Apply relevant video-editing workflow principles using these native operations: tighten pauses when requested, remove timestamped spoken filler words only when requested, and use the built-in framing, captions, titles, color looks, and pacing tools. removeFillers targets recognized um, uh, erm, er, hmm, and mm words; do not claim it removes every disfluency. Script-aligned editing or selecting the last take, storyboard generation, HyperFrames workflows, Higgsfield transformations, and saving reusable skills are not implemented; add a concise label to unsupported if requested. For audio distortion, clipping, crackling, or static, use enhanceAudio:true and normalize:true; this applies a high-pass filter and gentle compression, not full restoration. For requests outside these operations, put a short capability label in unsupported. Return ONLY JSON shaped like {"intent":{"unsupported":[]}}; include only requested fields, and always include unsupported.`
   const user = JSON.stringify({ prompt, editorContext: context })
   return [
     { role: 'system', content: system },
@@ -134,6 +136,7 @@ async function collectStream(response, signal) {
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+  if (await handleAutoEdit(request, response, url, { isAllowedOrigin: isLocalOrigin })) return
   if (url.pathname === '/api/status' && request.method === 'GET') {
     sendJson(response, 200, { configured: Boolean(apiKey), model })
     return
@@ -208,6 +211,12 @@ const server = createServer(async (request, response) => {
     clearTimeout(timer)
   }
 })
+
+// Uploaded footage and renders can be large: prune old auto-edit projects hourly.
+cleanupOldProjects().catch(() => {})
+setInterval(() => cleanupOldProjects().catch(() => {}), 3_600_000).unref()
+
+server.requestTimeout = 0 // large uploads can take longer than Node's default 5 minutes
 
 server.listen(port, '127.0.0.1', () => {
   console.log(`FrameCut AI API listening on http://127.0.0.1:${port}`)

@@ -124,6 +124,7 @@ function EditPanel({ media, edit, analysis, update, onPrompt, working }: SidePan
   const quick: [IconName, string][] = isVideo
     ? [
         ['scissors', 'Remove the pauses'],
+      ['scissors', 'Remove filler words'],
         ['captions', 'Add bold captions'],
         ['eye', edit.faceTrack ? 'Stop tracking the face' : 'Track the face in vertical video'],
         ['film', 'Cut it to the best 30 seconds'],

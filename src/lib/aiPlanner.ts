@@ -6,7 +6,7 @@ const FITS = ['crop', 'blur']
 const LOOKS = ['original', 'enhance', 'cinematic', 'warm', 'cool', 'vintage', 'mono', 'vibrant', 'moody']
 const CAPTION_STYLES = ['bold', 'highlight', 'clean']
 const INTENT_KEYS = [
-  'removePauses', 'targetDuration', 'highlights', 'aspect', 'fit', 'captions', 'captionsOff',
+  'removePauses', 'removeFillers', 'targetDuration', 'highlights', 'aspect', 'fit', 'captions', 'captionsOff',
   'faceTracking', 'title', 'titleOff', 'look', 'zoom', 'speed', 'volume', 'mute', 'unmute',
   'normalize', 'enhanceAudio', 'restoreCuts', 'reset', 'unsupported',
 ]
@@ -47,6 +47,10 @@ function readIntent(value: unknown): Intent {
   if (value.highlights !== undefined) {
     if (typeof value.highlights !== 'boolean') throw new Error('Nemotron returned an invalid highlights setting.')
     intent.highlights = value.highlights
+  }
+  if (value.removeFillers !== undefined) {
+    if (typeof value.removeFillers !== 'boolean') throw new Error('Nemotron returned an invalid filler-removal setting.')
+    intent.removeFillers = value.removeFillers
   }
   if (value.aspect !== undefined) {
     if (typeof value.aspect !== 'string' || !ASPECTS.includes(value.aspect)) throw new Error('Nemotron returned an unsupported aspect ratio.')

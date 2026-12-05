@@ -4,7 +4,7 @@ import { trackFaces } from './faceTracking'
 import { lookName } from './looks'
 import { languageName, type Intent } from './planner'
 import { aspectRatioOf } from './renderer'
-import { clamp, formatDuration, formatSeconds, normalizeRanges, totalDuration } from './time'
+import { clamp, formatDuration, formatSeconds, normalizeRanges, subtractRange, totalDuration } from './time'
 import type { Analysis, EditState, MediaInfo, Range, Transcript, Word } from './types'
 
 export type CursorTarget = 'preview' | 'video' | 'audio' | 'captions' | 'title'
@@ -206,8 +206,8 @@ export async function executeIntent(intent: Intent, current: EditState, ctx: Age
     if (elapsed < 280) await pause(280 - elapsed, signal)
   }
 
-  const videoOnly = intent.removePauses || intent.targetDuration || intent.highlights || intent.captions || intent.captionsOff || intent.faceTracking !== undefined || intent.zoom !== undefined || intent.speed || intent.mute || intent.unmute || intent.volume || intent.normalize || intent.enhanceAudio || intent.restoreCuts
-  if (!isVideo && videoOnly) notes.push('Pacing, captions, speed and audio edits apply to videos, so I focused on the visual changes.')
+  const videoOnly = intent.removePauses || intent.removeFillers || intent.targetDuration || intent.highlights || intent.captions || intent.captionsOff || intent.faceTracking !== undefined || intent.zoom !== undefined || intent.speed || intent.mute || intent.unmute || intent.volume || intent.normalize || intent.enhanceAudio || intent.restoreCuts
+  if (!isVideo && videoOnly) notes.push('Pacing, filler-word removal, captions, speed and audio edits apply to videos, so I focused on the visual changes.')
 
   if (intent.reset) {
     await run('Reverting to the original', 'preview', (step) => {
@@ -356,7 +356,7 @@ export async function executeIntent(intent: Intent, current: EditState, ctx: Age
   }
 
   const needsTitleHook = intent.title && !intent.title.text
-  if (isVideo && (intent.captions || (needsTitleHook && analysis.hasAudio && !transcript))) {
+  if (isVideo && (intent.captions || intent.removeFillers || (needsTitleHook && analysis.hasAudio && !transcript))) {
     const language = intent.captions?.language ?? transcript?.language ?? ctx.defaultLanguage
     const task = intent.captions?.task ?? 'transcribe'
     await run('Transcribing speech', 'captions', async (step) => {
@@ -365,6 +365,21 @@ export async function executeIntent(intent: Intent, current: EditState, ctx: Age
       transcript = await ctx.ensureTranscript(language, task, (detail) => step.update(detail), signal)
       if (!transcript.words.length) return step.done('No speech detected')
       step.done(`${transcript.words.length} words · ${task === 'translate' ? 'translated to English' : languageName(language)}`)
+    })
+  }
+
+  if (isVideo && intent.removeFillers) {
+    await run('Removing filler words', 'captions', (step) => {
+      if (!analysis.hasAudio || !transcript?.words.length) return step.skip('No timestamped speech is available')
+      const fillers = transcript.words.filter((word) => /^(?:um+|uh+|erm+|er+|hmm+|mm+)$/.test(word.text.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, '')))
+      if (!fillers.length) return step.done('No recognized filler words found')
+      const before = totalDuration(next.segments)
+      for (const word of fillers) {
+        next.segments = subtractRange(next.segments, { start: word.start, end: word.end })
+      }
+      const saved = before - totalDuration(next.segments)
+      step.done(`Cut ${fillers.length} recognized ${fillers.length === 1 ? 'filler word' : 'filler words'}`)
+      actions.push(`removed ${fillers.length} recognized filler ${fillers.length === 1 ? 'word' : 'words'}${saved > 0.05 ? ` (${formatSeconds(saved)})` : ''}`)
     })
   }
 
@@ -409,13 +424,13 @@ export async function executeIntent(intent: Intent, current: EditState, ctx: Age
   if (isVideo && next.zoomCuts && current.segments.length !== next.segments.length && next.segments.length < 3) next.segments = splitForRhythm(next.segments, transcript?.words ?? [])
   if (isVideo && next.segments.length === 0) next.segments = [{ start: 0, end: media.duration }]
 
-  if (intent.unsupported.length) notes.push(`${capitalize(joinList(intent.unsupported))} ${intent.unsupported.length === 1 ? 'isn’t' : 'aren’t'} available in local mode yet.`)
+  if (intent.unsupported.length) notes.push(`${capitalize(joinList(intent.unsupported))} ${intent.unsupported.length === 1 ? 'isn’t' : 'aren’t'} supported in this editor yet.`)
 
   const endLength = totalDuration(next.segments) / next.speed
   const lengthLine = isVideo && Math.abs(endLength - startLength) > 0.4 ? ` Your edit is now ${formatDuration(endLength)} (was ${formatDuration(startLength)}).` : ''
   const closing = isVideo ? 'Play it back, or ask for another change.' : 'Ask for another change, or export when you’re ready.'
   const summary = actions.length
     ? `Done.${lengthLine} I ${joinList(actions)}.${notes.length ? ` ${notes.join(' ')}` : ''} ${closing}`
-    : `${notes.join(' ') || 'I couldn’t find anything to change for that request.'} Try asking me to remove pauses, add captions, reframe for Reels, punch in on cuts, or change the look.`
+    : `${notes.join(' ') || 'I couldn’t find anything to change for that request.'} Try asking me to remove pauses or filler words, add captions, reframe for Reels, punch in on cuts, or change the look.`
   return { next, summary, chips: suggestionChips(media, next, analysis) }
 }

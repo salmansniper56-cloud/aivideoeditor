@@ -27,6 +27,7 @@ const Recognition: RecognitionConstructor | undefined =
 const QUICK_ACTIONS: Record<MediaKind, { icon: IconName; label: string }[]> = {
   video: [
     { icon: 'scissors', label: 'Remove the pauses' },
+    { icon: 'scissors', label: 'Remove filler words' },
     { icon: 'captions', label: 'Add bold captions' },
     { icon: 'crop', label: 'Make it vertical for Reels' },
     { icon: 'eye', label: 'Track the face in vertical video' },

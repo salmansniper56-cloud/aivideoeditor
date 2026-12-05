@@ -132,6 +132,65 @@
   .launch-button:hover {
     transform: translateY(-1px);
   }
+  .nav-auto-edit {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: 1px solid #a78bfa55;
+    border-radius: 999px;
+    background: #7c3aed1f;
+    color: #ddd6fe;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .nav-auto-edit:hover {
+    background: #7c3aed40;
+    color: #fff;
+  }
+  .auto-edit-cta {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    margin-top: 12px;
+    padding: 12px 14px;
+    border: 1px solid #a78bfa44;
+    border-radius: 14px;
+    background: linear-gradient(90deg, #7c3aed26, #0e749026);
+    color: #fff;
+    text-align: left;
+    transition: border-color 0.15s, transform 0.15s;
+  }
+  .auto-edit-cta:hover {
+    border-color: #a78bfa;
+    transform: translateY(-1px);
+  }
+  .auto-edit-cta > span:first-child {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    flex: none;
+    border-radius: 10px;
+    background: #7c3aed;
+  }
+  .auto-edit-cta b {
+    display: block;
+    font-size: 13.5px;
+  }
+  .auto-edit-cta small {
+    display: block;
+    margin-top: 2px;
+    color: #a1a1b5;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .auto-edit-cta > svg {
+    flex: none;
+    margin-left: auto;
+    color: #c4b5fd;
+  }
   .landing-main {
     position: relative;
     overflow: hidden;
