@@ -64,7 +64,6 @@ const UNSUPPORTED: [RegExp, string][] = [
   [/\b(higgsfield|relight(ing)?|change the camera angle|new camera angle)\b/, 'generative video transformations'],
   [/\b(save (this )?(workflow|edit style) as (a )?skill|create (a )?(personal )?(video[- ]editing )?skill)\b/, 'saving reusable editing skills'],
   [/\b(remove (the )?background(?! noise)|background removal|green ?screen|replace (the )?background|remove (the )?(objects?|person|people|watermarks?|logos?)|erase)\b/, 'background and object removal'],
-  [/\b(transitions?|crossfades?|wipes?)\b/, 'transitions'],
   [/\b(stickers?|emojis?|gifs?)\b/, 'stickers and emojis'],
 ]
 
@@ -78,7 +77,7 @@ export function parsePrompt(prompt: string): Intent {
   if (has(text, /\b(start over|reset (everything|all|the edits?)|revert (to|back to) (the )?original|undo everything|back to (the )?original)\b/)) intent.reset = true
   if (has(text, /\b(restore|bring back|put back|undo (the )?cuts|keep everything|add back)\b/)) intent.restoreCuts = true
 
-  const viral = has(text, /\b(viral|crazy|engaging|hype|energetic|exciting|dynamic edit|tiktok style|reels? style|shorts style|mr ?beast|hormozi|fast[- ]paced|snappy|punchy)\b/)
+  const viral = has(text, /\b(viral|crazy|engaging|hype|energetic|exciting|dynamic edit|tiktok style|reels? style|shorts style|mr ?beast|hormozi|fast[- ]paced|snappy|punchy|retention|hook|high retention)\b/)
   const pacing = has(
     text,
     /\b(silences?|silent parts|pauses?|dead air|gaps?|tighten|jump ?cuts?|boring|useless|unnecessary|awkward|remove (the )?(useless|boring|unnecessary|empty) (parts?|bits?|sections?|moments?))\b/,
@@ -86,6 +85,31 @@ export function parsePrompt(prompt: string): Intent {
   if (viral || pacing) {
     const aggressive = viral || has(text, /\b(aggressive|tight|tighter|fast|snappy|every pause|all (the )?pauses)\b/)
     intent.removePauses = { aggressive, minSilence: aggressive ? 0.3 : 0.5 }
+  }
+  // Viral-style: auto-enable captions, zoom, fast pacing
+  if (viral) {
+    intent.captions = { style: 'bold', task: 'transcribe' }
+    intent.zoom = true
+    intent.speed = intent.speed ?? 1.15
+    intent.look = intent.look ?? 'vibrant'
+    intent.aspect = intent.aspect ?? '9:16'
+    intent.fit = intent.fit ?? 'crop'
+  }
+  // Hormozi/Alex Hormozi style: bold yellow captions, fast cuts, zoom
+  if (has(text, /\b(hormozi|alex hormozi|bold (yellow|caption)|karaoke caption|highlight caption)\b/)) {
+    intent.captions = { style: 'highlight', task: 'transcribe' }
+    intent.zoom = true
+    intent.removePauses = { aggressive: true, minSilence: 0.3 }
+    intent.speed = intent.speed ?? 1.2
+  }
+  // MrBeast style: high energy, fast pacing, retention focus
+  if (has(text, /\b(mr ?beast|mrbeast|beast style|high retention|retention edit)\b/)) {
+    intent.removePauses = { aggressive: true, minSilence: 0.25 }
+    intent.highlights = true
+    intent.captions = { style: 'bold', task: 'transcribe' }
+    intent.zoom = true
+    intent.speed = intent.speed ?? 1.25
+    intent.look = intent.look ?? 'vibrant'
   }
   if (has(text, /\b(remove|cut|delete|trim)\b.{0,50}\b(fillers?|filler words?|verbal fillers?|ums?|uhs?|ers?|erm|hmm+|mm+)\b/)) intent.removeFillers = true
 
@@ -137,7 +161,8 @@ export function parsePrompt(prompt: string): Intent {
   else if (viral || has(text, /\b(enhance|improve (the )?(quality|look|colou?rs?|lighting)|better quality|fix (the )?(lighting|colou?rs?)|brighten|brighter|too dark|is dark|colou?r correct(ion)?|look better|hdr)\b/)) intent.look = 'enhance'
 
   if (has(text, /\b(no|remove|without|stop|turn off|disable)\s+(the\s+)?(zooms?|punch[- ]?ins?|zooming)\b/)) intent.zoom = false
-  else if (viral || has(text, /\b(zoom(s|ing)?|punch[- ]?ins?|ken burns|camera movement)\b/)) intent.zoom = true
+  else if (viral || has(text, /\b(zoom(s|ing)?|punch[- ]?ins?|ken burns|camera motion)\b/)) intent.zoom = true
+
 
   const speedMatch = text.match(/\b(0?\.\d+|\d(?:\.\d+)?)\s*x\b/)
   if (speedMatch && parseFloat(speedMatch[1]) >= 0.5 && parseFloat(speedMatch[1]) <= 3) intent.speed = parseFloat(speedMatch[1])

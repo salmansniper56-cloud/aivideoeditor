@@ -7,6 +7,7 @@ import { buildGroups, captionFrameAt, replaceGroupText, type CaptionGroup } from
 import { exportImage, exportVideo, type ExportResult } from '../lib/exporter'
 import { faceFocusXAt } from '../lib/faceTracking'
 import { planIntent } from '../lib/aiPlanner'
+import { askAgent, editorContext, intentHasEdits, type AgentTurn } from '../lib/editorAgent'
 import { buildGrade, neutralAdjustments } from '../lib/looks'
 import { isEmptyIntent, type Intent } from '../lib/planner'
 import { aspectRatioOf, drawFrame, outputSize, type FrameOptions, type TitleFrame } from '../lib/renderer'
@@ -106,6 +107,8 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
   const workspaceRef = useRef<HTMLDivElement>(null)
   const coalesceRef = useRef<{ key?: string; at: number }>({ at: 0 })
   const workingRef = useRef(false)
+  // What was said in the editor chat, so the agent remembers the conversation.
+  const chatHistory = useRef<AgentTurn[]>([])
   const actionController = useRef<AbortController | null>(null)
   const exportingRef = useRef(false)
   const edit = history.stack[history.index] as EditState | undefined
@@ -201,13 +204,46 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
       const agentId = uid()
       const controller = new AbortController()
       actionController.current = controller
-      setMessages((list) => [...list, { id: uid(), role: 'user', text }, { id: agentId, role: 'agent', heading: '', groupLabel: 'Edited in timeline', steps: [], status: 'working', startedAt: Date.now() }])
+      setMessages((list) => [...list, { id: uid(), role: 'user', text }, { id: agentId, role: 'agent', heading: '', groupLabel: 'Working on it', steps: [], status: 'working', startedAt: Date.now() }])
       const finish = (changes: Partial<AgentMessage>) => patchAgent(agentId, (message) => ({ ...message, status: 'done', finishedAt: Date.now(), ...changes }))
       try {
         const ready = await (analysisPromise.current ?? Promise.reject(new Error('Your media is still loading.')))
         const current = live.current.edit
         if (!current) throw new Error('Your media is still loading.')
         const reporter = reporterFor(agentId, () => controller.signal.aborted)
+
+        // 1. The conversational agent (needs the API server with an NVIDIA key).
+        const thinking = reporter.begin('Thinking', 'preview')
+        let answer: Awaited<ReturnType<typeof askAgent>> = null
+        try {
+          answer = await askAgent(text, chatHistory.current, editorContext(info, current, ready, live.current.transcript), controller.signal)
+          if (answer) thinking.done(answer.model ? `FrameCut Agent · ${answer.model.split('/').pop()}` : undefined)
+          else thinking.skip('Agent server offline — using the quick local planner')
+        } catch (error) {
+          if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+            thinking.cancel()
+            throw error
+          }
+          thinking.fail(error instanceof Error ? error.message : 'The agent could not answer.')
+        }
+        if (answer) {
+          chatHistory.current.push({ role: 'user', text })
+          if (!intentHasEdits(answer.intent)) {
+            // Conversation only: a reply, a question back, or an honest "can't do that".
+            chatHistory.current.push({ role: 'assistant', text: answer.reply })
+            finish({ groupLabel: 'Replied', summary: answer.reply, chips: answer.suggestions.length ? answer.suggestions : suggestionChips(info, current, ready) })
+            return
+          }
+          const result = await executeIntent(answer.intent, current, { media: info, analysis: ready, transcript: live.current.transcript, defaultLanguage: live.current.language, ensureTranscript, signal: controller.signal }, reporter)
+          if (controller.signal.aborted) throw new DOMException('Action cancelled', 'AbortError')
+          apply(() => result.next)
+          setSelected(null)
+          chatHistory.current.push({ role: 'assistant', text: `${answer.reply}\n(Applied: ${result.summary})` })
+          finish({ groupLabel: 'Edited in timeline', summary: `${answer.reply}\n\n${result.summary}`, chips: answer.suggestions.length ? answer.suggestions : result.chips })
+          return
+        }
+
+        // 2. Fallback: the local keyword planner (or the older NIM planner).
         const planning = reporter.begin('Planning the edit', 'preview')
         let intent: Intent
         try {
@@ -221,6 +257,7 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
         }
         if (isEmptyIntent(intent)) {
           finish({
+            groupLabel: 'Replied',
             summary:
               info.kind === 'video'
                 ? 'I can remove pauses, cut to a target length, add word-timed captions, track a face through a moving crop, reframe for TikTok, Reels or YouTube, punch in on cuts, change the speed, clean up the audio, add a hook title and grade the color. Try one of these:'
@@ -233,7 +270,7 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
         if (controller.signal.aborted) throw new DOMException('Action cancelled', 'AbortError')
         apply(() => result.next)
         setSelected(null)
-        finish({ summary: result.summary, chips: result.chips })
+        finish({ groupLabel: 'Edited in timeline', summary: result.summary, chips: result.chips })
       } catch (error) {
         if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
           finish({ status: 'cancelled', summary: 'Cancelled. You can continue editing or start another action.' })

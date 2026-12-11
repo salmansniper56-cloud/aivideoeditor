@@ -1021,6 +1021,7 @@
     font-size: 12px;
   }
   .agent-summary {
+    white-space: pre-line;
     color: #dcdde3;
     font-size: 13.5px;
     line-height: 1.6;

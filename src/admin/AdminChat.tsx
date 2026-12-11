@@ -414,6 +414,24 @@ function AdminChatLocal({ onExit }: { onExit: () => void }) {
           ))}
         </div>
         <div className="adm-side-foot">
+          <div className="adm-autonomous" style={{ marginBottom: 12, padding: 10, borderRadius: 8, background: status?.settings.autoRunCommands ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${status?.settings.autoRunCommands ? '#22c55e' : '#ef4444'}` }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', width: '100%' }}>
+              <input
+                type="checkbox"
+                checked={status?.settings.autoRunCommands ?? false}
+                onChange={async (e) => { await adminApi.settings({ autoRunCommands: e.target.checked }).catch(handleError); loadStatus() }}
+                style={{ width: 18, height: 18, accentColor: '#22c55e' }}
+              />
+              <span style={{ fontWeight: 600, color: status?.settings.autoRunCommands ? '#22c55e' : '#ef4444', fontSize: 14 }}>
+                {status?.settings.autoRunCommands ? '🤖 Autonomous Mode: ON' : '🤖 Autonomous Mode: OFF'}
+              </span>
+            </label>
+            <small style={{ display: 'block', marginTop: 6, color: '#888', fontSize: 12 }}>
+              {status?.settings.autoRunCommands
+                ? 'Agent runs fully autonomously — approves all commands, keeps working until done.'
+                : 'Agent will ask before running commands.'}
+            </small>
+          </div>
           <label className="adm-speed">
             Speed
             <select value={status?.settings.speed ?? 'balanced'} onChange={async (e) => { await adminApi.settings({ speed: e.target.value }).catch(handleError); loadStatus() }}>
@@ -423,10 +441,6 @@ function AdminChatLocal({ onExit }: { onExit: () => void }) {
                 </option>
               ))}
             </select>
-          </label>
-          <label>
-            <input type="checkbox" checked={status?.settings.autoRunCommands ?? false} onChange={async (e) => { await adminApi.settings({ autoRunCommands: e.target.checked }).catch(handleError); loadStatus() }} />
-            Run commands without asking
           </label>
           <label>
             <input type="checkbox" checked={showThinking} onChange={(e) => setShowThinking(e.target.checked)} />
