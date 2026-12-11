@@ -36,8 +36,8 @@ function missingSettings() {
       return false
     }
   })) missing.push('FRAMECUT_ALLOWED_ORIGINS')
-  if (!process.env.UPSTASH_REDIS_REST_URL?.trim()) missing.push('UPSTASH_REDIS_REST_URL')
-  if (!process.env.UPSTASH_REDIS_REST_TOKEN?.trim()) missing.push('UPSTASH_REDIS_REST_TOKEN')
+  if (!process.env.UPSTASH_REDIS_REST_URL?.trim() && !process.env.KV_REST_API_URL?.trim()) missing.push('UPSTASH_REDIS_REST_URL or KV_REST_API_URL')
+  if (!process.env.UPSTASH_REDIS_REST_TOKEN?.trim() && !process.env.KV_REST_API_TOKEN?.trim()) missing.push('UPSTASH_REDIS_REST_TOKEN or KV_REST_API_TOKEN')
   return missing
 }
 
@@ -58,8 +58,8 @@ function isAllowedOrigin(value) {
 }
 
 function getRateLimiters() {
-  const url = process.env.UPSTASH_REDIS_REST_URL?.trim()
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim() || process.env.KV_REST_API_URL?.trim()
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || process.env.KV_REST_API_TOKEN?.trim()
   if (!url || !token) throw new Error('Public AI rate limiting is not configured.')
   if (!rateLimiters) {
     const redis = new Redis({ url, token })

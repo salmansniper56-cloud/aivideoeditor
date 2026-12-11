@@ -15,8 +15,8 @@ function missingSettings() {
       }
     })
   if (!allowedOrigins.length) missing.push('FRAMECUT_ALLOWED_ORIGINS')
-  if (!process.env.UPSTASH_REDIS_REST_URL?.trim()) missing.push('UPSTASH_REDIS_REST_URL')
-  if (!process.env.UPSTASH_REDIS_REST_TOKEN?.trim()) missing.push('UPSTASH_REDIS_REST_TOKEN')
+  if (!process.env.UPSTASH_REDIS_REST_URL?.trim() && !process.env.KV_REST_API_URL?.trim()) missing.push('UPSTASH_REDIS_REST_URL or KV_REST_API_URL')
+  if (!process.env.UPSTASH_REDIS_REST_TOKEN?.trim() && !process.env.KV_REST_API_TOKEN?.trim()) missing.push('UPSTASH_REDIS_REST_TOKEN or KV_REST_API_TOKEN')
   return missing
 }
 

@@ -18,7 +18,7 @@ function mockResponse() {
 }
 
 test('hosted status reports the agent unavailable until required server config exists', () => {
-  const names = ['FRAMECUT_ALLOWED_ORIGINS', 'NVIDIA_API_KEY', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN']
+  const names = ['FRAMECUT_ALLOWED_ORIGINS', 'NVIDIA_API_KEY', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL', 'KV_REST_API_TOKEN']
   const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]))
   for (const name of names) delete process.env[name]
   try {
@@ -31,8 +31,8 @@ test('hosted status reports the agent unavailable until required server config e
     assert.deepEqual(body.missing, [
       'NVIDIA_API_KEY',
       'FRAMECUT_ALLOWED_ORIGINS',
-      'UPSTASH_REDIS_REST_URL',
-      'UPSTASH_REDIS_REST_TOKEN',
+      'UPSTASH_REDIS_REST_URL or KV_REST_API_URL',
+      'UPSTASH_REDIS_REST_TOKEN or KV_REST_API_TOKEN',
     ])
     assert.match(body.error, /Missing hosted AI configuration/)
   } finally {
@@ -48,4 +48,34 @@ test('hosted status rejects non-GET methods', () => {
   status({ method: 'POST' }, response)
   assert.equal(response.statusCode, 405)
   assert.equal(response.headers.allow, 'GET')
+})
+
+test('hosted status accepts Vercel Marketplace Upstash variable names', () => {
+  const names = [
+    'FRAMECUT_ALLOWED_ORIGINS',
+    'NVIDIA_API_KEY',
+    'UPSTASH_REDIS_REST_URL',
+    'UPSTASH_REDIS_REST_TOKEN',
+    'KV_REST_API_URL',
+    'KV_REST_API_TOKEN',
+  ]
+  const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]))
+  process.env.FRAMECUT_ALLOWED_ORIGINS = 'https://www.onlinepakistan.live'
+  process.env.NVIDIA_API_KEY = 'configured'
+  process.env.KV_REST_API_URL = 'https://example.upstash.io'
+  process.env.KV_REST_API_TOKEN = 'configured'
+  delete process.env.UPSTASH_REDIS_REST_URL
+  delete process.env.UPSTASH_REDIS_REST_TOKEN
+  try {
+    const response = mockResponse()
+    status({ method: 'GET' }, response)
+    const body = JSON.parse(response.body)
+    assert.equal(body.agent, true)
+    assert.equal(body.missing, undefined)
+  } finally {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name]
+      else process.env[name] = previous[name]
+    }
+  }
 })

@@ -35,7 +35,7 @@ In the Vercel project settings, add these **server-side** environment variables 
 
 - `NVIDIA_API_KEY`: a newly rotated NVIDIA key. Do not use a `VITE_` variable for secrets.
 - `FRAMECUT_ALLOWED_ORIGINS`: `https://onlinepakistan.live,https://www.onlinepakistan.live`
-- `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`: credentials for an Upstash Redis database.
+- Upstash Redis credentials: the Vercel Marketplace integration's `KV_REST_API_URL` / `KV_REST_API_TOKEN`, or `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`.
 - `NVIDIA_MODEL_ID` or `EDITOR_AGENT_MODEL` (optional): override the default model.
 
 Leave `VITE_API_URL` unset so the browser calls the same-origin Vercel functions. The public chat is limited to 10 requests per IP per hour, 50 per IP per rolling 24 hours, and 500 total requests per rolling 24 hours. If Upstash or any required environment variable is unavailable, the hosted endpoint rejects AI requests rather than using the NVIDIA key without limits. These functions cover editor chat only; Auto Edit, Admin, Learning, stock search, and other API features still require their own secured backend deployment.
