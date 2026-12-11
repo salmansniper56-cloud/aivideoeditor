@@ -17,6 +17,14 @@ const MAX_RESULT = 14_000
 
 export const adminModel = () => process.env.ADMIN_MODEL || models.director
 
+// Speed presets for the admin page. "fast" uses a small model, "deep" lets the big model reason first (slowest).
+export const SPEEDS = {
+  fast: { label: 'Fast', model: () => process.env.ADMIN_FAST_MODEL || models.directorFallback, thinking: false },
+  balanced: { label: 'Balanced', model: adminModel, thinking: false },
+  deep: { label: 'Deep (slowest)', model: adminModel, thinking: true },
+}
+export const speedModel = (speed) => (SPEEDS[speed] ?? SPEEDS.balanced).model()
+
 // ------------------------------------------------------------------ paths
 
 function resolveInProject(p) {
@@ -80,7 +88,7 @@ full file content (creates or overwrites)
 <run_command>npm install some-package</run_command>   shell command in the project folder (Windows: cmd syntax). The admin may need to approve it.
 <api_logs/>                                   last lines printed by the FrameCut API server
 
-Rules for tools: always read a file before editing it. Never wrap tags in markdown code fences. After edits, FrameCut automatically syntax-checks .mjs files and type-checks TypeScript and sends you the errors — fix them before finishing. Server code changes restart the API server automatically; frontend changes hot-reload in the browser. When you are done, reply WITHOUT any tool tags, summarising what changed and how the admin can try it. Format chat replies in Markdown.
+Rules for tools: always read a file before editing it. Never wrap tags in markdown code fences. After edits, FrameCut automatically syntax-checks .mjs files and type-checks TypeScript and sends you the errors — fix them before finishing. Server code changes restart the API server automatically; frontend changes hot-reload in the browser. When you are done, reply WITHOUT any tool tags, summarising what changed and how the admin can try it. Format chat replies in Markdown.\n\nWork fast: request every file you need in ONE message (several read_file tags at once), make all related edits in one message, and keep explanations short until the end. Reply in the same language the admin writes in (English, Urdu or Roman Urdu). Messages marked [admin message while you were working] arrive mid-task: take them into account (a question gets a one-line answer in your next reply; a new instruction gets done) and keep going.
 
 Project files:
 ${tree}
@@ -222,8 +230,8 @@ async function execute(action, ctx) {
   }
 }
 
-/** Syntax/type checks for what changed this step. Returns text for the model, or ''. */
-async function checks(changed, signal) {
+/** Fast syntax check for changed server files (every step). Returns text for the model, or ''. */
+async function quickChecks(changed, signal) {
   const out = []
   for (const rel of changed) {
     if (/\.m?js$/.test(rel) && existsSync(path.join(ROOT, rel))) {
@@ -231,26 +239,31 @@ async function checks(changed, signal) {
       if (code !== 0) out.push(`node --check ${rel} FAILED:\n${output}`)
     }
   }
-  if ([...changed].some((rel) => /^src\/.*\.tsx?$/.test(rel)) && existsSync(path.join(ROOT, 'node_modules/typescript/bin/tsc'))) {
-    const { code, output } = await runShell(`"${process.execPath}" node_modules/typescript/bin/tsc --noEmit --pretty false`, { timeoutMs: 180_000, signal })
-    if (code !== 0) out.push(`TypeScript errors (npm run typecheck):\n${trim(output, 6000)}`)
-  }
   return out.join('\n\n')
+}
+
+/** TypeScript check (slow, so it runs once when the agent says it's finished). Returns text for the model, or ''. */
+async function typeCheck(signal) {
+  if (!existsSync(path.join(ROOT, 'node_modules/typescript/bin/tsc'))) return ''
+  const { code, output } = await runShell(`"${process.execPath}" node_modules/typescript/bin/tsc --noEmit --pretty false`, { timeoutMs: 180_000, signal })
+  return code === 0 ? '' : `TypeScript errors (npm run typecheck):\n${trim(output, 6000)}`
 }
 
 // ------------------------------------------------------------------ model streaming
 
-async function streamModel(messages, emit, signal) {
+async function streamModel(messages, emit, signal, speed = 'balanced') {
+  const preset = SPEEDS[speed] ?? SPEEDS.balanced
+  const model = preset.model()
   const apiKey = process.env.NVIDIA_API_KEY?.trim()
   if (!apiKey) throw new Error('NVIDIA_API_KEY is not configured in .env.')
-  const thinking = process.env.ADMIN_THINKING !== 'false'
+  const thinking = preset.thinking
   const response = await fetch(`${ENDPOINT}/chat/completions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', accept: 'text/event-stream' },
-    body: JSON.stringify({ model: adminModel(), messages, max_tokens: Number(process.env.ADMIN_MAX_TOKENS || 16384), temperature: 0.4, top_p: 0.95, stream: true, chat_template_kwargs: { enable_thinking: thinking } }),
+    body: JSON.stringify({ model, messages, max_tokens: Number(process.env.ADMIN_MAX_TOKENS || 16384), temperature: 0.4, top_p: 0.95, stream: true, chat_template_kwargs: { enable_thinking: thinking } }),
     signal,
   })
-  if (!response.ok) throw new Error(`${adminModel()} returned HTTP ${response.status}: ${(await response.text().catch(() => '')).slice(0, 300)}`)
+  if (!response.ok) throw new Error(`${model} returned HTTP ${response.status}: ${(await response.text().catch(() => '')).slice(0, 300)}`)
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
@@ -308,36 +321,56 @@ async function streamModel(messages, emit, signal) {
  * Run one admin message to completion: stream the model, run its tools, feed results back, repeat.
  * emit(event, data) streams progress to the browser.
  */
-export async function runTurn({ chat, text, emit, signal, approve, apiLogs, restartApi }) {
+export async function runTurn({ chat, text, emit, signal, approve, apiLogs, restartApi, speed = 'balanced', inbox = [] }) {
   const turn = { id: `u${Date.now().toString(36)}`, files: [], at: new Date().toISOString() }
   chat.messages.push({ role: 'user', content: text, turnId: turn.id, at: turn.at })
-  emit('turn', { turnId: turn.id })
+  emit('turn', { turnId: turn.id, at: turn.at, model: speedModel(speed) })
 
   const history = chat.messages.slice(-60).map((m) => ({ role: m.role, content: m.role === 'tool' ? `[tool results]\n${m.content}` : m.content }))
   // NIM chat templates expect user/assistant alternation: tool results go back as user messages.
   const convo = [{ role: 'system', content: await systemPrompt() }]
-  for (const m of history) {
-    const role = m.role === 'tool' ? 'user' : m.role
+  const add = (role, content) => {
     const last = convo[convo.length - 1]
-    if (last.role === role && role !== 'system') last.content += `\n\n${m.content}`
-    else convo.push({ role, content: m.content })
+    if (last.role === role && role !== 'system') last.content += `\n\n${content}`
+    else convo.push({ role, content })
   }
+  for (const m of history) add(m.role === 'tool' ? 'user' : m.role, m.content)
   const serverChanged = new Set()
+  let tsDirty = false
 
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
       if (signal.aborted) break
+      // Messages the admin sent while the agent was working.
+      while (inbox.length) {
+        const note = inbox.shift()
+        chat.messages.push({ role: 'user', side: true, content: note, turnId: turn.id, at: new Date().toISOString() })
+        add('user', `[admin message while you were working]\n${note}`)
+      }
       emit('assistant_start', { step })
-      const reply = await streamModel(convo, emit, signal)
+      const reply = await streamModel(convo, emit, signal, speed)
       chat.messages.push({ role: 'assistant', content: reply, turnId: turn.id, at: new Date().toISOString() })
-      convo.push({ role: 'assistant', content: reply })
+      add('assistant', reply)
       const actions = parseActions(reply)
-      if (!actions.length) break
+      if (!actions.length) {
+        if (inbox.length) continue // answer the admin's new message before finishing
+        if (tsDirty && !signal.aborted) {
+          tsDirty = false
+          emit('tool_start', { type: 'check', label: 'Type-checking the app' })
+          const problems = await typeCheck(signal)
+          emit('tool_end', { type: 'check', label: 'Type-checking the app', ok: !problems, summary: problems ? 'TypeScript errors found — fixing' : 'Type check passed', output: problems ? problems.slice(0, 4000) : undefined })
+          if (problems) {
+            const msg = `### automatic type check FAILED — fix these before finishing:\n${problems}`
+            chat.messages.push({ role: 'tool', content: msg, turnId: turn.id, at: new Date().toISOString() })
+            add('user', `[tool results]\n${msg}`)
+            continue
+          }
+        }
+        break
+      }
 
       const ctx = { turn, changed: new Set(), signal, approve: (command) => approve(command), apiLogs }
-      const results = []
-      for (const action of actions) {
-        if (signal.aborted) break
+      const runOne = async (action) => {
         const label = action.type === 'run_command' ? action.command : action.path || action.pattern || ''
         emit('tool_start', { type: action.type, label })
         let result
@@ -347,19 +380,27 @@ export async function runTurn({ chat, text, emit, signal, approve, apiLogs, rest
           result = { ok: false, summary: `${action.type} ${label} failed`, result: `ERROR: ${error.message}` }
         }
         emit('tool_end', { type: action.type, label, ok: result.ok, summary: result.summary, file: result.file, diff: result.diff, output: action.type === 'run_command' ? result.result.slice(0, 4000) : undefined })
-        results.push(`### ${action.type} ${label}\n${result.result}`)
+        return `### ${action.type} ${label}\n${result.result}`
       }
+      // Reading is safe to do in parallel; changes run one by one in order.
+      const readOnly = actions.every((a) => ['read_file', 'list_files', 'search_code', 'api_logs'].includes(a.type))
+      const results = readOnly ? await Promise.all(actions.map(runOne)) : []
+      if (!readOnly) for (const action of actions) if (!signal.aborted) results.push(await runOne(action))
+
       if (ctx.changed.size) {
-        emit('tool_start', { type: 'check', label: 'Checking the code' })
-        const problems = await checks(ctx.changed, signal)
-        emit('tool_end', { type: 'check', label: 'Checking the code', ok: !problems, summary: problems ? 'Checks found problems — fixing' : 'Checks passed' , output: problems ? problems.slice(0, 4000) : undefined })
-        results.push(problems ? `### automatic checks FAILED — fix these:\n${problems}` : '### automatic checks: all passed')
+        if ([...ctx.changed].some((rel) => /\.tsx?$/.test(rel))) tsDirty = true
+        const problems = await quickChecks(ctx.changed, signal)
+        if (problems) {
+          emit('tool_start', { type: 'check', label: 'Checking the code' })
+          emit('tool_end', { type: 'check', label: 'Checking the code', ok: false, summary: 'Syntax errors found — fixing', output: problems.slice(0, 4000) })
+        }
+        results.push(problems ? `### automatic checks FAILED — fix these:\n${problems}` : '### automatic syntax check: passed')
         for (const rel of ctx.changed) if (/^server\//.test(rel) || rel === 'package.json') serverChanged.add(rel)
         emit('files', { turnId: turn.id, files: turn.files.map((f) => f.path) })
       }
       const toolMsg = results.join('\n\n')
       chat.messages.push({ role: 'tool', content: trim(toolMsg, 30_000), turnId: turn.id, at: new Date().toISOString() })
-      convo.push({ role: 'user', content: `[tool results]\n${trim(toolMsg, 30_000)}` })
+      add('user', `[tool results]\n${trim(toolMsg, 30_000)}`)
       if (step === MAX_STEPS - 1) emit('delta', { text: '\n\n_(Stopped after the maximum number of steps. Say "continue" to keep going.)_' })
     }
   } finally {
@@ -373,6 +414,35 @@ export async function runTurn({ chat, text, emit, signal, approve, apiLogs, rest
     if ([...serverChanged].some((rel) => rel.startsWith('server/admin/'))) emit('notice', { text: 'The admin agent changed its own code. Restart `npm run admin` to load it.' })
   }
   return turn
+}
+
+/**
+ * Answer a question the admin asks while the agent is busy, using the fast model and a summary of progress.
+ * Returns the answer text.
+ */
+export async function quickAnswer({ question, task, progress, recentText, signal }) {
+  const apiKey = process.env.NVIDIA_API_KEY?.trim()
+  if (!apiKey) throw new Error('NVIDIA_API_KEY is not configured in .env.')
+  const model = SPEEDS.fast.model()
+  const response = await fetch(`${ENDPOINT}/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      max_tokens: 500,
+      temperature: 0.3,
+      stream: false,
+      chat_template_kwargs: { enable_thinking: false },
+      messages: [
+        { role: 'system', content: 'You give the FrameCut admin a quick status update while the coding agent keeps working. Answer in 1-4 short sentences, in the same language the admin used (English, Urdu or Roman Urdu). Base it only on the progress log. If the admin gave a new instruction, say the agent will pick it up on its next step.' },
+        { role: 'user', content: JSON.stringify({ adminAsks: question, originalTask: task, progressSoFar: progress, agentLatestText: recentText }) },
+      ],
+    }),
+    signal,
+  })
+  if (!response.ok) throw new Error(`${model} returned HTTP ${response.status}`)
+  const json = await response.json()
+  return String(json.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '').trim()
 }
 
 /** Undo every file change made in one turn. */

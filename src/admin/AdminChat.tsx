@@ -13,6 +13,8 @@ type Item =
   | { kind: 'notice'; text: string }
   | { kind: 'error'; text: string }
   | { kind: 'files'; turnId: string; files: string[] }
+  | { kind: 'side_q'; text: string }
+  | { kind: 'side_a'; text: string }
 
 // Tool tags are shown as cards, so hide them (and a half-streamed tag) inside the assistant text.
 const TOOL_BLOCK = /<(edit_file|write_file)\b[\s\S]*?<\/\1>|<run_command>[\s\S]*?<\/run_command>|<(list_files|read_file|search_code|api_logs)\b[^>]*\/>/g
@@ -33,7 +35,9 @@ function fromStored(chat: Chat): Item[] {
     if (lastTurn && files?.length && !undone.has(lastTurn)) items.push({ kind: 'files', turnId: lastTurn, files })
   }
   for (const m of chat.messages as StoredMessage[]) {
-    if (m.role === 'user') {
+    if (m.side) {
+      items.push(m.role === 'user' ? { kind: 'side_q', text: m.content } : { kind: 'side_a', text: m.content })
+    } else if (m.role === 'user') {
       flush()
       lastTurn = m.turnId ?? ''
       items.push({ kind: 'user', text: m.content, turnId: m.turnId })
@@ -52,7 +56,36 @@ function fromStored(chat: Chat): Item[] {
   return items
 }
 
+const IS_LOCAL = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+
 export default function AdminChat({ onExit }: { onExit: () => void }) {
+  // The agent edits files on the PC it runs on, so the page only works on the local dev site.
+  if (!IS_LOCAL) return <AdminOnlyLocal onExit={onExit} />
+  return <AdminChatLocal onExit={onExit} />
+}
+
+function AdminOnlyLocal({ onExit }: { onExit: () => void }) {
+  return (
+    <div className="adm adm-login">
+      <form onSubmit={(e) => e.preventDefault()}>
+        <Icon name="shield" size={28} />
+        <h2>Admin runs on your PC</h2>
+        <p>
+          The admin agent changes FrameCut's code on the computer where it runs, so it isn't available on the live website. On your PC, open the FrameCut folder and run <code>npm run admin</code> and <code>npm run dev</code>, then open:
+        </p>
+        <code className="adm-local-link">http://localhost:5173/#/admin</code>
+        <p>Changes you make there go live on {window.location.hostname} after you push them to GitHub and your host redeploys.</p>
+        <div className="adm-row">
+          <button type="button" className="adm-btn" onClick={onExit}>
+            Back to FrameCut
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+function AdminChatLocal({ onExit }: { onExit: () => void }) {
   const [token, setToken] = useState(adminToken.get())
   const [tokenInput, setTokenInput] = useState('')
   const [needsToken, setNeedsToken] = useState(!adminToken.get())
@@ -65,6 +98,9 @@ export default function AdminChat({ onExit }: { onExit: () => void }) {
   const [showThinking, setShowThinking] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const attaching = useRef<string | null>(null)
+  const [progress, setProgress] = useState({ startedAt: 0, steps: 0, files: 0, current: '' })
+  const [, tick] = useState(0)
 
   const handleError = useCallback((e: unknown) => {
     if (e instanceof AdminError && e.status === 401) {
@@ -86,37 +122,184 @@ export default function AdminChat({ onExit }: { onExit: () => void }) {
     }
   }, [handleError])
 
+  const update = (fn: (items: Item[]) => Item[]) => setItems((prev) => fn(prev))
+
+  /** Builds the handler that turns the agent's live events into conversation items. */
+  const makeHandler = () => {
+    let raw = ''
+    const state = { turnId: '' }
+    const onEvent = (event: string, data: Record<string, unknown>) => {
+      if (event === 'turn') {
+        setProgress({ startedAt: Date.parse(String(data.at)) || Date.now(), steps: 0, files: 0, current: 'Starting…' })
+        state.turnId = String(data.turnId)
+        update((p) => {
+          const copy = [...p]
+          for (let i = copy.length - 1; i >= 0; i--) {
+            const it = copy[i]
+            if (it.kind === 'user') {
+              copy[i] = { ...it, turnId: state.turnId }
+              break
+            }
+          }
+          return copy
+        })
+      } else if (event === 'assistant_start') {
+        setProgress((p) => ({ ...p, steps: Number(data.step) + 1, current: 'Thinking' }))
+        raw = ''
+        update((p) => [...p, { kind: 'assistant', text: '' }])
+      } else if (event === 'delta') {
+        raw += String(data.text)
+        const shown = visibleText(raw)
+        update((p) => {
+          const copy = [...p]
+          for (let i = copy.length - 1; i >= 0; i--) {
+            const it = copy[i]
+            if (it.kind === 'assistant') {
+              copy[i] = { ...it, text: shown }
+              break
+            }
+          }
+          return copy
+        })
+      } else if (event === 'thinking') {
+        update((p) => {
+          const last = p[p.length - 1]
+          if (last?.kind === 'thinking') return [...p.slice(0, -1), { ...last, text: last.text + String(data.text) }]
+          // keep the empty assistant bubble after the thinking block
+          if (last?.kind === 'assistant' && !last.text) {
+            const prev = p[p.length - 2]
+            if (prev?.kind === 'thinking') return [...p.slice(0, -2), { ...prev, text: prev.text + String(data.text) }, last]
+            return [...p.slice(0, -1), { kind: 'thinking', text: String(data.text) }, last]
+          }
+          return [...p, { kind: 'thinking', text: String(data.text) }]
+        })
+      } else if (event === 'side_question') {
+        update((p) => [...p, { kind: 'side_q', text: String(data.text) }])
+      } else if (event === 'side_answer') {
+        update((p) => [...p, { kind: 'side_a', text: String(data.text) }])
+      } else if (event === 'tool_start') {
+        setProgress((p) => ({ ...p, current: `${String(data.type).replace('_', ' ')} ${String(data.label)}`.trim() }))
+        update((p) => [...p.filter((it) => !(it.kind === 'assistant' && !it.text)), { kind: 'tool', type: String(data.type), label: String(data.label), status: 'running' }])
+      } else if (event === 'tool_end') {
+        update((p) => {
+          const copy = [...p]
+          for (let i = copy.length - 1; i >= 0; i--) {
+            const it = copy[i]
+            if (it.kind === 'tool' && it.status === 'running' && it.type === data.type) {
+              copy[i] = { ...it, status: data.ok ? 'ok' : 'error', summary: String(data.summary ?? ''), output: data.output as string | undefined, diff: data.diff as { search: string; replace: string } | undefined, file: data.file as string | undefined }
+              break
+            }
+          }
+          return copy
+        })
+      } else if (event === 'approval') {
+        update((p) => [...p, { kind: 'approval', id: String(data.id), command: String(data.command), state: 'waiting' }])
+      } else if (event === 'approval_answered') {
+        update((p) => p.map((it) => (it.kind === 'approval' && it.id === data.id ? { ...it, state: data.allow ? 'allowed' : 'declined' } : it)))
+      } else if (event === 'files') {
+        setProgress((p) => ({ ...p, files: (data.files as string[]).length }))
+        update((p) => [...p.filter((it) => !(it.kind === 'files' && it.turnId === data.turnId)), { kind: 'files', turnId: String(data.turnId), files: data.files as string[] }])
+      } else if (event === 'notice') {
+        update((p) => [...p, { kind: 'notice', text: String(data.text) }])
+      } else if (event === 'error') {
+        update((p) => [...p, { kind: 'error', text: String(data.message) }])
+      }
+    }
+    return { onEvent, state }
+  }
+
+  /** Runs one live stream (a new message, or reconnecting to one already running). */
+  const runStream = async (start: (onEvent: (event: string, data: Record<string, unknown>) => void) => Promise<unknown>) => {
+    setBusy(true)
+    stick.current = true
+    const { onEvent, state } = makeHandler()
+    try {
+      await start(onEvent)
+    } catch (e) {
+      if (e instanceof AdminError && e.status === 401) setNeedsToken(true)
+      else update((p) => [...p, { kind: 'error', text: (e as Error).message }])
+    } finally {
+      // Move the "files changed" card to the end of the turn and drop empty bubbles.
+      update((p) => {
+        const files = p.filter((it) => it.kind === 'files' && it.turnId === state.turnId)
+        return [...p.filter((it) => !(it.kind === 'assistant' && !it.text) && !(it.kind === 'files' && it.turnId === state.turnId)), ...files]
+      })
+      setBusy(false)
+      loadStatus()
+    }
+  }
+
   const openChat = useCallback(
     async (id: string) => {
       try {
         const { chat } = await adminApi.chat(id)
         setChatId(chat.id)
-        setItems(fromStored(chat))
         stick.current = true
+        if (chat.running && chat.runningText !== undefined) {
+          if (attaching.current === chat.id) return // already reconnected (React dev mode runs effects twice)
+          attaching.current = chat.id
+          // The agent is still working (the page was probably reloaded by a code change): show what's saved,
+          // then reconnect and replay the current message live.
+          let cut = chat.messages.length
+          for (let i = chat.messages.length - 1; i >= 0; i--) {
+            if (chat.messages[i].role === 'user' && chat.messages[i].content === chat.runningText) {
+              cut = i
+              break
+            }
+          }
+          setItems([...fromStored({ ...chat, messages: chat.messages.slice(0, cut) }), { kind: 'user', text: chat.runningText }])
+          try {
+            await runStream((onEvent) => adminApi.attach(chat.id, onEvent))
+          } finally {
+            attaching.current = null
+          }
+        } else {
+          setItems(fromStored(chat))
+        }
       } catch (e) {
         handleError(e)
       }
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [handleError],
   )
 
   useEffect(() => {
     if (needsToken) return
     loadStatus().then((s) => {
-      if (s?.chats[0] && !chatId) openChat(s.chats[0].id)
+      if (!s || chatId) return
+      // Prefer a chat the agent is still working on, so a page reload drops you straight back into it.
+      const target = s.chats.find((c) => c.running) ?? s.chats[0]
+      if (target) openChat(target.id)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsToken, token])
 
   useEffect(() => {
+    if (!busy) return
+    const timer = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(timer)
+  }, [busy])
+
+  useEffect(() => {
     if (stick.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
   }, [items])
 
-  const update = (fn: (items: Item[]) => Item[]) => setItems((prev) => fn(prev))
-
   const send = async (textArg?: string) => {
     const text = (textArg ?? input).trim()
-    if (!text || busy) return
+    if (!text) return
+    if (busy) {
+      // The agent is working: ask it something (or add an instruction) without stopping it.
+      if (!chatId) return
+      setInput('')
+      try {
+        await adminApi.ask(chatId, text)
+      } catch (e) {
+        handleError(e)
+        setInput(text)
+      }
+      return
+    }
     setError('')
     let id = chatId
     if (!id) {
@@ -128,79 +311,17 @@ export default function AdminChat({ onExit }: { onExit: () => void }) {
       }
     }
     setInput('')
-    setBusy(true)
-    stick.current = true
     update((p) => [...p, { kind: 'user', text }])
-    let raw = ''
-    let turnId = ''
-    try {
-      await adminApi.send(id, text, (event, data) => {
-        if (event === 'turn') {
-          turnId = String(data.turnId)
-          update((p) => p.map((it, i) => (i === p.length - 1 && it.kind === 'user' ? { ...it, turnId } : it)))
-        } else if (event === 'assistant_start') {
-          raw = ''
-          update((p) => [...p, { kind: 'assistant', text: '' }])
-        } else if (event === 'delta') {
-          raw += String(data.text)
-          const shown = visibleText(raw)
-          update((p) => {
-            const copy = [...p]
-            for (let i = copy.length - 1; i >= 0; i--) {
-              const it = copy[i]
-              if (it.kind === 'assistant') {
-                copy[i] = { ...it, text: shown }
-                break
-              }
-            }
-            return copy
-          })
-        } else if (event === 'thinking') {
-          update((p) => {
-            const last = p[p.length - 1]
-            if (last?.kind === 'thinking') return [...p.slice(0, -1), { ...last, text: last.text + String(data.text) }]
-            // keep the empty assistant bubble after the thinking block
-            if (last?.kind === 'assistant' && !last.text) return [...p.slice(0, -1), { kind: 'thinking', text: String(data.text) }, last]
-            const prev = p[p.length - 2]
-            if (last?.kind === 'assistant' && prev?.kind === 'thinking' && !last.text) return [...p.slice(0, -2), { ...prev, text: prev.text + String(data.text) }, last]
-            return [...p, { kind: 'thinking', text: String(data.text) }]
-          })
-        } else if (event === 'tool_start') {
-          update((p) => [...p.filter((it) => !(it.kind === 'assistant' && !it.text)), { kind: 'tool', type: String(data.type), label: String(data.label), status: 'running' }])
-        } else if (event === 'tool_end') {
-          update((p) => {
-            const copy = [...p]
-            for (let i = copy.length - 1; i >= 0; i--) {
-              const it = copy[i]
-              if (it.kind === 'tool' && it.status === 'running' && it.type === data.type) {
-                copy[i] = { ...it, status: data.ok ? 'ok' : 'error', summary: String(data.summary ?? ''), output: data.output as string | undefined, diff: data.diff as { search: string; replace: string } | undefined, file: data.file as string | undefined }
-                break
-              }
-            }
-            return copy
-          })
-        } else if (event === 'approval') {
-          update((p) => [...p, { kind: 'approval', id: String(data.id), command: String(data.command), state: 'waiting' }])
-        } else if (event === 'files') {
-          update((p) => [...p.filter((it) => !(it.kind === 'files' && it.turnId === data.turnId)), { kind: 'files', turnId: String(data.turnId), files: data.files as string[] }])
-        } else if (event === 'notice') {
-          update((p) => [...p, { kind: 'notice', text: String(data.text) }])
-        } else if (event === 'error') {
-          update((p) => [...p, { kind: 'error', text: String(data.message) }])
-        }
-      })
-    } catch (e) {
-      if (e instanceof AdminError && e.status === 401) setNeedsToken(true)
-      else update((p) => [...p, { kind: 'error', text: (e as Error).message }])
-    } finally {
-      // Move the "files changed" card to the end of the turn and drop empty bubbles.
-      update((p) => {
-        const files = p.filter((it) => it.kind === 'files' && it.turnId === turnId)
-        return [...p.filter((it) => !(it.kind === 'assistant' && !it.text) && !(it.kind === 'files' && it.turnId === turnId)), ...files]
-      })
-      setBusy(false)
-      loadStatus()
-    }
+    const chatToUse = id
+    await runStream((onEvent) =>
+      adminApi.send(chatToUse, text, onEvent).catch((e) => {
+        if (!(e instanceof AdminError) || e.status !== 409) throw e
+        // Still busy with the previous message: drop this one and show the work in progress instead.
+        setInput(text)
+        update((p) => [...p.slice(0, -1), { kind: 'notice', text: 'Still working on your previous message — showing its progress. Send this one when it finishes.' }])
+        return adminApi.attach(chatToUse, onEvent)
+      }),
+    )
   }
 
   const answer = async (id: string, allow: boolean) => {
@@ -293,6 +414,16 @@ export default function AdminChat({ onExit }: { onExit: () => void }) {
           ))}
         </div>
         <div className="adm-side-foot">
+          <label className="adm-speed">
+            Speed
+            <select value={status?.settings.speed ?? 'balanced'} onChange={async (e) => { await adminApi.settings({ speed: e.target.value }).catch(handleError); loadStatus() }}>
+              {Object.entries(status?.speeds ?? { balanced: 'Balanced' }).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
           <label>
             <input type="checkbox" checked={status?.settings.autoRunCommands ?? false} onChange={async (e) => { await adminApi.settings({ autoRunCommands: e.target.checked }).catch(handleError); loadStatus() }} />
             Run commands without asking
@@ -344,6 +475,16 @@ export default function AdminChat({ onExit }: { onExit: () => void }) {
             </div>
           )}
         </div>
+        {busy && progress.startedAt > 0 && (
+          <div className="adm-progress">
+            <Icon name="loader" size={13} spin />
+            <b>Working</b>
+            <span>Step {progress.steps}</span>
+            <span>{formatElapsed(Date.now() - progress.startedAt)}</span>
+            {progress.files > 0 && <span>{progress.files} file{progress.files === 1 ? '' : 's'} changed</span>}
+            <em>{progress.current}</em>
+          </div>
+        )}
         <form
           className="adm-input"
           onSubmit={(e) => {
@@ -360,18 +501,17 @@ export default function AdminChat({ onExit }: { onExit: () => void }) {
                 send()
               }
             }}
-            placeholder={busy ? 'The agent is working…' : 'Tell the agent what to change or ask it anything (Enter to send, Shift+Enter for a new line)'}
+            placeholder={busy ? 'Ask how it’s going, or add an instruction — the agent keeps working (Enter to send)' : 'Tell the agent what to change or ask it anything (Enter to send, Shift+Enter for a new line)'}
             rows={2}
           />
-          {busy ? (
+          {busy && (
             <button type="button" className="adm-btn" onClick={() => chatId && adminApi.stop(chatId)}>
               <Icon name="x" size={14} /> Stop
             </button>
-          ) : (
-            <button className="adm-btn primary" disabled={!input.trim()}>
-              <Icon name="arrowUp" size={14} /> Send
-            </button>
           )}
+          <button className="adm-btn primary" disabled={!input.trim()}>
+            <Icon name="arrowUp" size={14} /> {busy ? 'Ask' : 'Send'}
+          </button>
         </form>
       </section>
     </div>
@@ -421,6 +561,14 @@ function renderItem(it: Item, ctx: { showThinking: boolean; answer: (id: string,
           <button className="adm-link" disabled={ctx.busy} onClick={() => ctx.undo(it.turnId)}>
             <Icon name="undo" size={12} /> Undo these changes
           </button>
+        </div>
+      )
+    case 'side_q':
+      return <div className="adm-msg user side">{it.text}</div>
+    case 'side_a':
+      return (
+        <div className="adm-side-a">
+          <Icon name="zap" size={13} /> <div>{markdown(it.text)}</div>
         </div>
       )
     case 'notice':
@@ -525,4 +673,11 @@ function markdown(text: string): ReactNode {
     blocks.push(<p key={i}>{inline(para.join(' '))}</p>)
   }
   return blocks
+}
+
+function formatElapsed(ms: number) {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const m = Math.floor(total / 60)
+  const sec = total % 60
+  return `${m}:${String(sec).padStart(2, '0')}`
 }

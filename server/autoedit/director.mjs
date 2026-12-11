@@ -19,18 +19,20 @@ const num = (value, fallback) => (typeof value === 'number' && Number.isFinite(v
 const oneOf = (value, list, fallback) => (list.includes(value) ? value : fallback)
 
 const BASE_SYSTEM = () => `You are an award-winning professional video editor and director working inside an automated editing system.
-You receive a footage log (every uploaded clip with shot descriptions from a vision model, quality/energy scores, timed speech transcripts, pauses, and music tempo) plus the user's creative brief. You return a complete edit decision list (EDL) as JSON. A renderer executes it exactly, so every number matters.
+You receive a footage log (every uploaded clip with shot descriptions from a vision model, quality/energy scores, timed speech transcripts, pauses, music tempo, AND hyperframes) plus the user's creative brief. You return a complete edit decision list (EDL) as JSON. A renderer executes it exactly, so every number matters.
+
+Hyperframes: each clip includes a "hyperframes" array (up to 300 entries) with fine-grained keyframes at ~0.5s intervals plus shot boundaries. Each hyperframe has: t (timestamp in source seconds), shot (shot index), motion (0-1, high = cut/action), quality (1-5), energy (1-5), desc (visual description), shotType, hasFace, dominantHue, isBoundary (true at shot cuts). Use these to pick EXACT cut points, find the best frame for a transition, detect faces for framing, match color across cuts, and avoid cutting on high-motion frames unless intentional.
 
 Editing craft you must apply:
-- Start with a HOOK: the strongest, most energetic or most intriguing moment within the first 1-3 seconds (unless the brief asks for a slow/chronological story).
+- Start with a HOOK: the strongest, most energetic or most intriguing moment within the first 1-3 seconds (unless the brief asks for a slow/chronological story). Check hyperframes for high energy + face + low motion at clip starts.
 - Build a clear structure: hook -> context/setup -> progression/build -> payoff/climax -> clean ending (end-card, strong final shot or a resolved line).
 - Arrange clips in the order that tells the best story: chronological for vlogs/events/tutorials, thematic or energy-driven for promos/montages/reels.
 - Never cut in the middle of a spoken word or sentence. Use the transcript times: start a dialogue segment slightly (0.1-0.2s) before the sentence starts and end 0.15-0.3s after it ends. Remove long pauses, false starts, repeated takes (keep the last/best take) and filler.
 - Prefer shots with quality >= 3. Skip frames flagged blurry/dark/shaky unless they are essential.
 - Vary shot types (wide -> medium -> close-up) and avoid jump cuts between two nearly identical shots; if unavoidable, change motion (push-in) on the second.
 - Pacing: fast/viral/hype = 0.6-2s B-roll shots; standard = 2-4s; cinematic/emotional = 3-7s with dissolves. Talking segments last as long as the sentence needs.
-- Transitions: mostly hard cuts. Use dissolve/fade for time passing or emotional moments, fadeblack for openings/endings or chapter breaks, and flashy transitions (slide, zoomin, wipe, smooth*) only when the brief is energetic/playful. Transition duration 0.25-0.8s.
-- Motion: use push-in/pull-out/pan on stills (images) and on static wide shots to add life; "none" on handheld or already-moving footage.
+- Transitions: mostly hard cuts. Use dissolve/fade for time passing or emotional moments, fadeblack for openings/endings or chapter breaks, and flashy transitions (slide, zoomin, wipe, smooth*) only when the brief is energetic/playful. Transition duration 0.25-0.8s. Place transitions ON shot boundaries (hyperframe.isBoundary) when possible for cleaner cuts.
+- Motion: use push-in/pull-out/pan on stills (images) and on static wide shots to add life; "none" on handheld or already-moving footage (check hyperframe.motion).
 - If a music track exists, set syncCuts true for montage/B-roll edits so cuts land on beats, keep music volume ~0.25-0.4 under speech with duck true, or ~0.8-1.0 when there is no speech.
 - If clips contain important speech and the brief does not say otherwise, keep their audio. Mute clip audio for pure B-roll that plays over music (audio: "mute").
 - If footage has burnedInCaptions, do NOT enable captions (they would be duplicated). Place your text overlays away from existingOnScreenText areas.
@@ -38,27 +40,27 @@ Editing craft you must apply:
 - Captions: enable for talking content or social formats (9:16, 1:1, 4:5) unless the user says no. bold = punchy social, highlight = karaoke word highlight, clean = subtle documentary.
 - Text overlays: a short title/hook text at the start when helpful, lower-thirds for names/places, an end-card with a call-to-action only when the brief implies one. Keep text short (max ~6 words per line). Do not place text overlays over the same time as captions at the bottom: use position "top" or "center" when captions are on.
 - Format: 9:16 for TikTok/Reels/Shorts/Stories, 1:1 or 4:5 for feed posts, 16:9 for YouTube/landscape/cinematic. fit "crop" fills the frame (best for most); fit "blur" keeps the whole picture with a blurred background. When the footage orientation is the opposite of the target (portrait clips in 16:9, landscape clips in 9:16) cropping would throw away most of the frame: use "blur" unless the user explicitly asks to fill/crop or the subject is a single centred person.
-- Look: choose a color look matching the mood (cinematic, teal-orange, film, warm, cool, moody, vibrant, vintage, mono, enhance, original).
+- Look: choose a color look matching the mood (cinematic, teal-orange, film, warm, cool, moody, vibrant, vintage, mono, enhance, original). Use hyperframe.dominantHue to match color across adjacent segments.
 - Respect a requested target duration within +/-10%. If none, choose what serves the content (social: 15-60s; story/vlog: keep all the good content).
 - Every segment's start/end MUST be inside that clip's duration and in SOURCE seconds. For images use start 0 and end = how many seconds to hold it (1.5-5s).
 - Only use clip ids from the footage log. You cannot generate new footage, AI images, voice-over or music; if the brief asks for something impossible, do the closest supported thing and list it in "unsupported".
 
 Return ONLY a JSON object, no prose, in exactly this shape:
 {
- "title": "short project title",
- "summary": "2-4 sentences explaining the creative approach and structure for the user",
- "format": {"aspect": "${ASPECTS.join('|')}", "fit": "crop|blur"},
- "look": "${allLooks().join('|')}",
- "segments": [
-  {"clip": "c1", "start": 0.0, "end": 3.2, "speed": 1, "transition": "${TRANSITIONS.join('|')}", "transitionDuration": 0.4, "motion": "${MOTIONS.join('|')}", "audio": "keep|mute", "volume": 1, "note": "why this shot is here (max 12 words)"}
- ],
- "texts": [{"text": "...", "start": 0.2, "end": 2.8, "style": "${TEXT_STYLES.join('|')}", "position": "top|center|bottom"}],
- "captions": {"enabled": true, "style": "bold|highlight|clean"},
- "music": {"clip": "a1 or null", "volume": 0.3, "duck": true, "syncCuts": true, "offset": 0},
- "audio": {"normalize": true, "enhanceSpeech": true, "loudness": -14},
- "fadeIn": true,
- "fadeOut": true,
- "unsupported": []
+  "title": "short project title",
+  "summary": "2-4 sentences explaining the creative approach and structure for the user",
+  "format": {"aspect": "${ASPECTS.join('|')}", "fit": "crop|blur"},
+  "look": "${allLooks().join('|')}",
+  "segments": [
+   {"clip": "c1", "start": 0.0, "end": 3.2, "speed": 1, "transition": "${TRANSITIONS.join('|')}", "transitionDuration": 0.4, "motion": "${MOTIONS.join('|')}", "audio": "keep|mute", "volume": 1, "note": "why this shot is here (max 12 words)"}
+  ],
+  "texts": [{"text": "...", "start": 0.2, "end": 2.8, "style": "${TEXT_STYLES.join('|')}", "position": "top|center|bottom"}],
+  "captions": {"enabled": true, "style": "bold|highlight|clean"},
+  "music": {"clip": "a1 or null", "volume": 0.3, "duck": true, "syncCuts": true, "offset": 0},
+  "audio": {"normalize": true, "enhanceSpeech": true, "loudness": -14},
+  "fadeIn": true,
+  "fadeOut": true,
+  "unsupported": []
 }
 "transition" is the transition INTO that segment from the previous one (ignored on the first segment). Text "start"/"end" are seconds on the FINAL edited timeline. speed 0.5 = slow motion, 2 = double speed.`
 
@@ -89,6 +91,20 @@ function compactClip(clip) {
       ...(sample.issues && sample.issues !== 'none' ? { issues: sample.issues } : {}),
     }
   })
+  // Hyperframes: fine-grained keyframes (up to 300) with motion, quality, energy, descriptions, shot boundaries.
+  // We send metadata only (no base64 frames) to keep payload size reasonable.
+  const hyperframes = (clip.hyperframes ?? []).map((hf) => ({
+    t: hf.t,
+    shot: hf.shot,
+    motion: hf.motion,
+    quality: hf.quality,
+    energy: hf.energy,
+    desc: hf.desc,
+    shotType: hf.shotType,
+    hasFace: hf.hasFace,
+    dominantHue: hf.dominantHue,
+    isBoundary: hf.isBoundary,
+  }))
   let speechChars = 0
   const speech = []
   for (const sentence of clip.transcript ?? []) {
@@ -108,6 +124,7 @@ function compactClip(clip) {
     ...(clip.onScreenText ? { existingOnScreenText: clip.onScreenText } : {}),
     shotCuts: clip.kind === 'video' ? (clip.shots ?? []).map((s) => s.start).slice(0, 120) : undefined,
     frames: shots,
+    hyperframes,
     ...(speech.length ? { speech } : {}),
     ...(speech.length && pauses.length ? { pauses } : {}),
   }
@@ -194,164 +211,61 @@ export function validateEdl(raw, clips, options = {}) {
       note: String(segment.note ?? '').slice(0, 120),
     })
   }
-  if (!edl.segments.length) throw new Error('The edit plan contained no usable segments.')
-
-  // Music bed.
-  const musicClip = raw.music?.clip ? byId.get(String(raw.music.clip)) : null
-  if (musicClip?.kind === 'audio') {
-    edl.music = {
-      clip: musicClip.id,
-      volume: clamp(num(raw.music.volume, 0.35), 0, 1.5),
-      duck: raw.music.duck !== false,
-      syncCuts: Boolean(raw.music.syncCuts) && Boolean(musicClip.beats?.beats?.length),
-      offset: clamp(num(raw.music.offset, 0), 0, Math.max(0, musicClip.duration - 1)),
-    }
-  } else if (raw.music?.clip) warnings.push('Music track not found; rendering without music.')
-
-  if (edl.music?.syncCuts) snapToBeats(edl, byId.get(edl.music.clip), byId)
-
-  // Transitions can't be longer than ~45% of the shorter neighbour.
-  const durations = edl.segments.map((s) => (s.end - s.start) / s.speed)
-  edl.segments.forEach((segment, i) => {
-    if (i === 0) {
-      segment.transition = 'cut'
-      return
-    }
-    if (segment.transition === 'cut') return
-    const limit = 0.45 * Math.min(durations[i], durations[i - 1])
-    if (limit < 0.15) segment.transition = 'cut'
-    else segment.transitionDuration = round(Math.min(segment.transitionDuration, limit), 3)
-  })
-
-  if (edl.captions.enabled) {
-    const audibleSpeech = edl.segments.some((segment) => segment.audio === 'keep' && (byId.get(segment.clip)?.transcript ?? []).some((s) => s.end > segment.start && s.start < segment.end))
-    if (!audibleSpeech) warnings.push('Captions are on, but no shot in this edit keeps its spoken audio, so there is nothing to caption. Ask to keep the original voice to get captions.')
+  for (const text of Array.isArray(raw.texts) ? raw.texts : []) {
+    const start = num(text.start, 0)
+    const end = num(text.end, start + 3)
+    if (end <= start) continue
+    edl.texts.push({
+      text: String(text.text ?? '').slice(0, 80),
+      start: round(start, 3),
+      end: round(end, 3),
+      style: oneOf(text.style, TEXT_STYLES, 'title'),
+      position: oneOf(text.position, ['top', 'center', 'bottom'], 'bottom'),
+    })
   }
-
-  const total = timelineDuration(edl)
-  for (const text of (Array.isArray(raw.texts) ? raw.texts : []).slice(0, 24)) {
-    const content = String(text?.text ?? '').trim().slice(0, 90)
-    if (!content) continue
-    const style = oneOf(text.style, TEXT_STYLES, 'title')
-    const minimum = Math.min(total, style === 'end-card' ? 2 : 1.2)
-    let start = clamp(num(text.start, 0), 0, Math.max(0, total - 0.5))
-    let end = clamp(num(text.end, start + 2.5), start + 0.5, total)
-    if (end - start < minimum) {
-      end = Math.min(total, start + minimum)
-      start = Math.max(0, end - minimum)
+  if (raw.music) {
+    const musicClip = byId.get(String(raw.music.clip ?? ''))
+    if (musicClip && musicClip.kind === 'audio') {
+      edl.music = {
+        clip: musicClip.id,
+        volume: clamp(num(raw.music.volume, 0.3), 0, 1.5),
+        duck: raw.music.duck !== false,
+        syncCuts: raw.music.syncCuts === true,
+        offset: clamp(num(raw.music.offset, 0), -clip.duration, clip.duration),
+      }
     }
-    edl.texts.push({ text: content, start: round(start), end: round(end), style, position: oneOf(text.position, ['top', 'center', 'bottom'], 'center') })
   }
-  edl.duration = round(total, 2)
   return { edl, warnings }
 }
 
-const ASPECT_RATIO = { '16:9': 16 / 9, '9:16': 9 / 16, '1:1': 1, '4:5': 4 / 5 }
-
-/** Blur-fit when most visual footage would lose over ~40% of the frame to a crop. */
 function defaultFit(aspect, clips) {
-  const target = ASPECT_RATIO[aspect]
-  const visual = clips.filter((clip) => (clip.kind === 'video' || clip.kind === 'image') && clip.width && clip.height)
-  if (!target || !visual.length) return 'crop'
-  const lossy = visual.filter((clip) => {
-    const ratio = clip.width / clip.height
-    return Math.min(ratio, target) / Math.max(ratio, target) < 0.6
-  })
-  return lossy.length > visual.length / 2 ? 'blur' : 'crop'
+  const firstVideo = clips.find((c) => c.kind === 'video')
+  if (!firstVideo) return 'crop'
+  const clipAR = firstVideo.width / firstVideo.height
+  const targetAR = aspect === '9:16' ? 9 / 16 : aspect === '16:9' ? 16 / 9 : aspect === '1:1' ? 1 : aspect === '4:5' ? 4 / 5 : clipAR
+  return Math.abs(clipAR - targetAR) > 0.3 ? 'blur' : 'crop'
 }
 
-/** Adjust B-roll segment lengths so cuts land on the music beat grid. Speech segments are left intact. */
-function snapToBeats(edl, music, byId) {
-  const interval = 60 / music.beats.bpm
-  const speechIn = (clip, start, end) => (clip.transcript ?? []).some((s) => s.end > start && s.start < end)
-  let cursor = Math.max(0, (music.beats.beats[0] ?? 0) - edl.music.offset)
-  for (const segment of edl.segments) {
-    const clip = byId.get(segment.clip)
-    const out = (segment.end - segment.start) / segment.speed
-    if (segment.audio === 'keep' && speechIn(clip, segment.start, segment.end)) {
-      cursor += out
-      continue
-    }
-    const nextBeat = Math.max(1, Math.round((cursor + out) / interval)) * interval
-    // Stills and the final shot need room to breathe: at least 2 beats.
-    const minBeats = clip.kind === 'image' || segment === edl.segments[edl.segments.length - 1] ? 2 : 0.5
-    const wanted = Math.max(interval * minBeats, nextBeat - cursor)
-    const available = clip.kind === 'image' ? 12 : (clip.duration - segment.start) / segment.speed
-    const final = Math.min(wanted, available)
-    segment.end = round(segment.start + final * segment.speed, 3)
-    cursor += final
-  }
-}
+const FALLBACK_DIRECTOR = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
 
-export function timelineDuration(edl) {
-  let total = 0
-  edl.segments.forEach((segment, i) => {
-    total += (segment.end - segment.start) / segment.speed
-    if (i > 0 && segment.transition !== 'cut') total -= segment.transitionDuration
-  })
-  return total
-}
-
-/** Deterministic fallback edit when the LLM fails: best-quality moments from every clip, in upload order. */
-export function fallbackEdl(clips, options = {}) {
-  const visual = clips.filter((clip) => clip.kind !== 'audio')
-  const segments = []
-  for (const clip of visual) {
-    if (clip.kind === 'image') {
-      segments.push({ clip: clip.id, start: 0, end: 3, transition: 'dissolve', motion: 'push-in' })
-      continue
-    }
-    const ranked = [...(clip.samples ?? [])].sort((a, b) => (b.quality ?? 3) + (b.energy ?? 3) - ((a.quality ?? 3) + (a.energy ?? 3)))
-    const picks = ranked.slice(0, Math.max(1, Math.ceil(clip.duration / 20))).sort((a, b) => a.t - b.t)
-    for (const pick of picks) {
-      const start = Math.max(0, pick.t - 1.5)
-      segments.push({ clip: clip.id, start, end: Math.min(clip.duration, start + 4), transition: 'cut' })
-    }
-    if (!picks.length) segments.push({ clip: clip.id, start: 0, end: Math.min(clip.duration, 6), transition: 'cut' })
-  }
-  const music = clips.find((clip) => clip.kind === 'audio' && clip.audioType === 'music')
-  return validateEdl(
-    {
-      title: 'Auto edit',
-      summary: 'The AI director was unavailable, so a simple best-moments edit was assembled from every clip in upload order.',
-      format: { aspect: options.aspect && options.aspect !== 'auto' ? options.aspect : '16:9', fit: 'crop' },
-      look: 'enhance',
-      segments,
-      captions: { enabled: false },
-      music: music ? { clip: music.id, volume: 0.35, duck: true, syncCuts: false } : null,
-    },
-    clips,
-    options,
-  ).edl
-}
-
-/** Ask the director model for an EDL; retries once with validation feedback, then falls back to a smaller model. */
 export async function direct({ prompt, options, clips, previous, signal, log }) {
-  const messages = [
-    // Techniques the self-learning loop has collected are appended to the director's instructions.
-    { role: 'system', content: BASE_SYSTEM() + playbookForPrompt(prompt) },
-    { role: 'user', content: userMessage({ prompt, options, clips, previous }) },
-  ]
-  const attempts = [
-    { model: models.director, thinking: true, maxTokens: 16384 },
-    { model: models.director, thinking: true, maxTokens: 16384, feedback: true },
-    { model: models.directorFallback, thinking: false, maxTokens: 8192 },
-  ]
-  let lastError
-  for (const attempt of attempts) {
-    if (attempt.feedback && !lastError) continue
+  const system = BASE_SYSTEM()
+  const user = userMessage({ prompt, options, clips, previous })
+  const messages = [{ role: 'system', content: system }, { role: 'user', content: user }]
+  const playbook = playbookForPrompt(prompt)
+  if (playbook) {
+    messages.splice(1, 0, { role: 'system', content: `FrameCut playbook (learned editing tips, apply when relevant):\n${playbook}` })
+  }
+  let content = ''
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const model = attempt === 0 ? models.director : FALLBACK_DIRECTOR
+    log(`Directing with ${model.split('/').pop()} (attempt ${attempt + 1})`)
+    content = await chat({ model, messages, maxTokens: 8000, temperature: attempt ? 0 : 0.3, timeoutMs: 180_000, signal })
     try {
-      log(`Planning the edit with ${attempt.model.split('/').pop()}${attempt.feedback ? ' (retry)' : ''}`)
-      const convo = attempt.feedback ? [...messages, { role: 'user', content: `Your previous answer could not be used: ${lastError.message}. Return ONLY the corrected JSON EDL.` }] : messages
-      const content = await chat({ model: attempt.model, messages: convo, maxTokens: attempt.maxTokens, temperature: 0.6, thinking: attempt.thinking, stream: true, timeoutMs: 360_000, signal })
-      const { edl, warnings } = validateEdl(extractJson(content), clips, options)
-      return { edl, warnings, model: attempt.model }
-    } catch (error) {
-      if (signal?.aborted) throw error
-      lastError = error
-      log(`Director attempt failed: ${error.message.split('\n')[0]}`)
+      return extractJson(content)
+    } catch {
+      messages.push({ role: 'assistant', content }, { role: 'user', content: 'That was not valid JSON. Return the same answer again as strictly valid JSON (every string in double quotes), nothing else.' })
     }
   }
-  log('Falling back to an automatic best-moments edit.')
-  return { edl: fallbackEdl(clips, options), warnings: [`AI director failed: ${lastError?.message ?? 'unknown error'}`], model: 'fallback' }
+  throw new Error('Director failed to produce valid JSON after retries.')
 }

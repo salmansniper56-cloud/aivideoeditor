@@ -424,3 +424,75 @@
     grid-template-columns: 1fr;
   }
 }
+
+.adm-local-link {
+  display: block;
+  width: 100%;
+  padding: 10px 12px !important;
+  font-size: 14px !important;
+  user-select: all;
+}
+
+.adm-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 max(24px, calc((100% - 820px) / 2));
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: #8b5cf61a;
+  border: 1px solid #8b5cf640;
+  font-size: 12.5px;
+  color: #d4d4e0;
+}
+.adm-progress b {
+  color: #c4b5fd;
+}
+.adm-progress span {
+  color: #a1a1b5;
+}
+.adm-progress em {
+  flex: 1;
+  font-style: normal;
+  color: #e4e4ee;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+.adm-msg.user.side {
+  font-size: 13px;
+  opacity: 0.85;
+  background: #4338ca66;
+}
+.adm-side-a {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+  color: #e4e4ee;
+  background: #ffffff08;
+  border-left: 3px solid #a78bfa;
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.adm-side-a p {
+  margin: 0;
+}
+.adm-speed {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 4px !important;
+}
+.adm-speed select {
+  background: #ffffff0a;
+  color: inherit;
+  border: 1px solid #ffffff1a;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+.adm-speed option {
+  background: #14141c;
+}

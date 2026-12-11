@@ -148,3 +148,41 @@ export function ensureFont(dir) {
   }
   return found[1]
 }
+
+/** Extract frame images at specific timestamps. Returns array of { t, frame: base64jpeg }. */
+export async function extractFrames(file, times, { signal, maxDimension = 256 } = {}) {
+  if (!times.length) return []
+  const filter = times.map((t, i) => `[0:v]ss=${t},scale=${maxDimension}:-1:flags=lanczos,format=rgb24[v${i}]`).join(';')
+  const maps = times.map((_, i) => `-map [v${i}]`).join(' ')
+  const { stdout } = await ffmpeg([
+    '-y', '-v', 'error',
+    '-i', file,
+    '-filter_complex', filter,
+    ...maps.split(' '),
+    '-f', 'image2pipe', '-vcodec', 'mjpeg', '-'
+  ], { signal })
+  const frames = []
+  let offset = 0
+  for (let i = 0; i < times.length; i++) {
+    const len = stdout.readUInt32BE(offset)
+    offset += 4
+    const jpeg = stdout.subarray(offset, offset + len)
+    offset += len
+    frames.push({ t: times[i], frame: `data:image/jpeg;base64,${Buffer.from(jpeg).toString('base64')}` })
+  }
+  return frames
+}
+
+/** Quick media probe returning essential metadata. */
+export async function probeMedia(file) {
+  const info = await probe(file)
+  const video = info.streams.find((s) => s.codec_type === 'video')
+  const audio = info.streams.find((s) => s.codec_type === 'audio')
+  return {
+    duration: Number(info.format?.duration || video?.duration || audio?.duration || 0),
+    width: video?.width ?? 0,
+    height: video?.height ?? 0,
+    fps: video ? Math.round(parseRate(video.avg_frame_rate || video.r_frame_rate) * 100) / 100 : 0,
+    hasAudio: Boolean(audio),
+  }
+}

@@ -15,6 +15,19 @@ export interface ClipFrame {
   description: string
 }
 
+export interface Hyperframe {
+  t: number
+  shot: number
+  motion: number
+  quality: number
+  energy: number
+  desc: string
+  shotType: string
+  hasFace: boolean
+  dominantHue: number | null
+  isBoundary: boolean
+}
+
 export interface ServerClip {
   id: string
   name: string
@@ -29,6 +42,7 @@ export interface ServerClip {
   bpm?: number | null
   hasSpeech?: boolean
   frames?: ClipFrame[]
+  hyperframes?: Hyperframe[]
   source?: string
   sourceUrl?: string
   creator?: string
