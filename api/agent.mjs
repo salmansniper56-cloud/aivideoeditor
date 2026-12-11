@@ -25,6 +25,22 @@ function allowedOrigins() {
     .filter(Boolean)
 }
 
+function missingSettings() {
+  const missing = []
+  if (!process.env.NVIDIA_API_KEY?.trim()) missing.push('NVIDIA_API_KEY')
+  if (!allowedOrigins().some((allowed) => {
+    try {
+      const parsed = new URL(allowed)
+      return parsed.protocol === 'https:' && parsed.origin === allowed
+    } catch {
+      return false
+    }
+  })) missing.push('FRAMECUT_ALLOWED_ORIGINS')
+  if (!process.env.UPSTASH_REDIS_REST_URL?.trim()) missing.push('UPSTASH_REDIS_REST_URL')
+  if (!process.env.UPSTASH_REDIS_REST_TOKEN?.trim()) missing.push('UPSTASH_REDIS_REST_TOKEN')
+  return missing
+}
+
 function isAllowedOrigin(value) {
   if (typeof value !== 'string') return false
   try {
@@ -157,8 +173,9 @@ export default async function agent(request, response) {
     sendJson(response, 403, { error: 'This origin is not allowed to use the FrameCut AI service.' })
     return
   }
-  if (!process.env.NVIDIA_API_KEY?.trim() || !allowedOrigins().length || !process.env.UPSTASH_REDIS_REST_URL?.trim() || !process.env.UPSTASH_REDIS_REST_TOKEN?.trim()) {
-    sendJson(response, 503, { error: 'The hosted AI service is not fully configured.' })
+  const missing = missingSettings()
+  if (missing.length) {
+    sendJson(response, 503, { error: `Missing hosted AI configuration: ${missing.join(', ')}.`, missing })
     return
   }
 

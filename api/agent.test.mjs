@@ -44,7 +44,8 @@ test('hosted agent fails closed when server secrets and rate limiter are missing
     const response = mockResponse()
     await agent({ method: 'POST', headers: { origin: 'https://www.onlinepakistan.live' }, body: { prompt: 'hi' } }, response)
     assert.equal(response.statusCode, 503)
-    assert.match(response.body, /not fully configured/)
+    const body = JSON.parse(response.body)
+    assert.deepEqual(body.missing, ['NVIDIA_API_KEY', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN'])
   } finally {
     for (const name of names) {
       if (previous[name] === undefined) delete process.env[name]

@@ -28,7 +28,13 @@ test('hosted status reports the agent unavailable until required server config e
     assert.equal(response.statusCode, 200)
     assert.equal(body.configured, false)
     assert.equal(body.agent, false)
-    assert.match(body.error, /not fully configured/)
+    assert.deepEqual(body.missing, [
+      'NVIDIA_API_KEY',
+      'FRAMECUT_ALLOWED_ORIGINS',
+      'UPSTASH_REDIS_REST_URL',
+      'UPSTASH_REDIS_REST_TOKEN',
+    ])
+    assert.match(body.error, /Missing hosted AI configuration/)
   } finally {
     for (const name of names) {
       if (previous[name] === undefined) delete process.env[name]
