@@ -14,22 +14,35 @@ export interface AgentAnswer {
   model: string
 }
 
-let checked = { value: false, at: 0 }
+const API_BASE = import.meta.env.VITE_API_URL || ''
 
-/** True when the API server is running with an NVIDIA key. A "no" is re-checked after 20 s. */
+let checked: { value: boolean; at: number; error?: string } = { value: false, at: 0 }
+
+/** Check API readiness, caching its result or configuration error for 20 seconds. */
 async function agentAvailable(signal: AbortSignal) {
-  if (checked.value || Date.now() - checked.at < 20_000) return checked.value
+  if (Date.now() - checked.at < 20_000) {
+    if (checked.error) throw new Error(checked.error)
+    return checked.value
+  }
   let value = false
+  let error: string | undefined
   try {
-    const status = await fetch('/api/status', { signal })
-    if (status.ok && status.headers.get('content-type')?.includes('application/json')) {
+    const status = await fetch(`${API_BASE}/api/status`, { signal })
+    if (!status.ok) {
+      error = `FrameCut AI status returned HTTP ${status.status}.`
+    } else if (!status.headers.get('content-type')?.includes('application/json')) {
+      error = 'FrameCut AI status did not return JSON.'
+    } else {
       const json = (await status.json()) as { configured?: unknown; agent?: unknown }
       value = json.configured === true && json.agent === true
+      if (!value && 'error' in json && typeof json.error === 'string') error = json.error
     }
-  } catch {
+  } catch (reason) {
     if (signal.aborted) throw new DOMException('Cancelled', 'AbortError')
+    if (reason instanceof SyntaxError) error = 'FrameCut AI status returned invalid JSON.'
   }
-  checked = { value, at: Date.now() }
+  checked = { value, at: Date.now(), error }
+  if (error) throw new Error(error)
   return value
 }
 
@@ -75,7 +88,7 @@ export function editorContext(media: MediaInfo, edit: EditState, analysis: Analy
  */
 export async function askAgent(prompt: string, history: AgentTurn[], context: unknown, signal: AbortSignal): Promise<AgentAnswer | null> {
   if (!(await agentAvailable(signal))) return null
-  const response = await fetch('/api/agent', {
+  const response = await fetch(`${API_BASE}/api/agent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ prompt, history: history.slice(-12), context }),

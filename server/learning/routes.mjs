@@ -1,5 +1,5 @@
 // HTTP routes for /api/learning/*  (local FrameCut app only, like the rest of the API).
-import { cancelLearning, learningStatus, runLearningCycle, verifyLookFilter } from './learner.mjs'
+import { learningStatus, startLearning, verifyLookFilter, stopLearning } from './learner.mjs'
 import { applyProposal, rejectProposal, rollbackProposal } from './proposals.mjs'
 import { loadKnowledge, saveKnowledge } from './store.mjs'
 import { nimConfigured } from '../autoedit/nim.mjs'
@@ -51,13 +51,13 @@ export async function handleLearning(request, response, url, { isAllowedOrigin }
       const topic = typeof body.topic === 'string' && body.topic.trim() ? body.topic.trim().slice(0, 160) : undefined
       if (!nimConfigured()) return sendJson(response, 503, { error: 'NVIDIA_API_KEY is not configured, so FrameCut cannot learn yet.' }), true
       if (learningStatus().running) return sendJson(response, 409, { error: 'A learning run is already in progress.' }), true
-      runLearningCycle({ topic }).catch(() => {}) // runs in the background; poll GET /api/learning
+      startLearning({ topic }).catch(() => {}) // runs in the background; poll GET /api/learning
       await new Promise((resolve) => setTimeout(resolve, 50))
       sendJson(response, 202, { status: learningStatus() })
       return true
     }
     if (parts[0] === 'cancel' && method === 'POST') {
-      cancelLearning()
+      stopLearning()
       sendJson(response, 200, { status: learningStatus() })
       return true
     }

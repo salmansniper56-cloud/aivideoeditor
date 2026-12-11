@@ -215,6 +215,7 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
         // 1. The conversational agent (needs the API server with an NVIDIA key).
         const thinking = reporter.begin('Thinking', 'preview')
         let answer: Awaited<ReturnType<typeof askAgent>> = null
+        let agentError: string | undefined
         try {
           answer = await askAgent(text, chatHistory.current, editorContext(info, current, ready, live.current.transcript), controller.signal)
           if (answer) thinking.done(answer.model ? `FrameCut Agent · ${answer.model.split('/').pop()}` : undefined)
@@ -224,7 +225,12 @@ export default function Editor({ file, initialPrompt, onExit, onReplace }: Edito
             thinking.cancel()
             throw error
           }
-          thinking.fail(error instanceof Error ? error.message : 'The agent could not answer.')
+          agentError = error instanceof Error ? error.message : 'The agent could not answer.'
+          thinking.fail(agentError)
+        }
+        if (agentError) {
+          finish({ groupLabel: 'AI unavailable', summary: agentError, chips: suggestionChips(info, current, ready) })
+          return
         }
         if (answer) {
           chatHistory.current.push({ role: 'user', text })

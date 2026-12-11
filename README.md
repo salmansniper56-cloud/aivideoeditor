@@ -25,7 +25,20 @@ The editor can use `nvidia/nemotron-3-ultra-550b-a55b` through NVIDIA's OpenAI-c
 2. In one terminal, run `npm run api`.
 3. In another terminal, run `npm run dev`.
 
-The API server binds to localhost, accepts planning requests only from a local FrameCut origin, and proxies streamed NIM responses into a validated edit plan. This API has no user authentication and is intended for local development only. Do not expose it publicly; a deployed app needs an authenticated server endpoint and usage limits. Never expose the NVIDIA key to the browser.
+The API server binds to localhost, accepts planning requests only from a local FrameCut origin, and proxies streamed NIM responses into a validated edit plan. This API has no user authentication and is intended for local development only. Do not expose it publicly; a deployed app needs a secured server endpoint and usage limits. Never expose the NVIDIA key to the browser.
+
+## Hosted editor chat (Vercel)
+
+The public Vercel site uses the same-origin functions in `api/status.mjs` and `api/agent.mjs`; the local API server above is not exposed. The hosted chat fails closed unless its NVIDIA secret, allowed origins, and Upstash Redis rate limiter are configured.
+
+In the Vercel project settings, add these **server-side** environment variables for Production, then redeploy:
+
+- `NVIDIA_API_KEY`: a newly rotated NVIDIA key. Do not use a `VITE_` variable for secrets.
+- `FRAMECUT_ALLOWED_ORIGINS`: `https://onlinepakistan.live,https://www.onlinepakistan.live`
+- `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`: credentials for an Upstash Redis database.
+- `NVIDIA_MODEL_ID` or `EDITOR_AGENT_MODEL` (optional): override the default model.
+
+Leave `VITE_API_URL` unset so the browser calls the same-origin Vercel functions. The public chat is limited to 10 requests per IP per hour, 50 per IP per rolling 24 hours, and 500 total requests per rolling 24 hours. If Upstash or any required environment variable is unavailable, the hosted endpoint rejects AI requests rather than using the NVIDIA key without limits. These functions cover editor chat only; Auto Edit, Admin, Learning, stock search, and other API features still require their own secured backend deployment.
 
 ## AI Auto Edit (multi-clip, one prompt)
 
