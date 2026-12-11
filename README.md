@@ -42,6 +42,28 @@ After the first render, follow-up prompts such as "make it faster" or "turn off 
 
 Run it with the same two terminals as above (`npm run api` and `npm run dev`). **FFmpeg and ffprobe must be installed and on PATH.** Uploaded media is stored under `.autoedit-data/` on the API server and is sent to NVIDIA's API only as small frame contact sheets and speech audio chunks. Projects are deleted after 72 hours. See `.env.example` for optional settings (models, self-hosted NIM URL, NVENC encoding). The local-only rule above still applies: this server has no authentication, so put it behind login and rate limits before exposing it publicly.
 
+### Pexels stock media search
+
+AI Auto Edit can search Pexels for licensed stock photos and videos. Set `PEXELS_API_KEY` in `.env` using a key from [Pexels API](https://www.pexels.com/api/), then restart `npm run api`. Search results link to the source and creator; click **Add** to explicitly import an asset into the local project. Imported assets are limited to 300 MB and kept with the project, which is deleted after the configured retention period. Review the [Pexels license](https://www.pexels.com/license/) before using assets. Pexels search does not provide music; add audio from your device. The API key remains on the server and is never sent to the browser. The API server is local-development only and must not be exposed publicly without authentication and rate limits.
+
+## AI Learning (self-improving editor)
+
+While `npm run api` is running, FrameCut keeps studying video editing on its own. Every few hours (or when you press **Learn now** on the **AI Learning** page, `/#/learning`) it searches the web for editing and video-generation topics, reads a few text articles, and asks a NIM model to pull out what is useful:
+
+| What it learns | What happens to it |
+| --- | --- |
+| Editing techniques (pacing, hooks, transitions, audio, captions…) | Stored in the playbook and added to the AI director's instructions on every new auto-edit. Low-confidence tips start switched off. |
+| Color looks (FFmpeg filter chains) | Tested on a generated clip with FFmpeg; if they work, the director and renderer can use them immediately. |
+| Missing features | Drafted as a code change to `server/autoedit/director.mjs` / `render.mjs`. You review the diff and press **Apply**; the change is syntax- and import-checked, undone automatically if it fails, and can be rolled back. Restart `npm run api` afterwards. |
+
+Web pages are treated as untrusted text: the learner reads only HTML/plain-text pages, never downloads or runs files, and never changes code without your approval. Changes that add network access, child processes, file writes or environment-variable access are blocked from one-click apply. Search uses DuckDuckGo with no key (best effort); set `BRAVE_SEARCH_API_KEY` or `TAVILY_API_KEY` for reliable results. Everything learned lives in `.framecut-learning/knowledge.json`; see `.env.example` for settings.
+
+## Admin agent (talk to the AI that edits FrameCut)
+
+Run `npm run admin` instead of `npm run api` (it starts the API server for you), keep `npm run dev` running, and open **Admin** in the top menu (`/#/admin`). Paste the admin token printed in the terminal the first time.
+
+Chat with the agent like a developer on your team: ask questions about the code, or tell it what to add. It reads the project, edits files while you watch, type-checks its work and fixes errors, restarts the API server after server changes (frontend changes hot-reload), and can run commands such as `npm install` (you approve each one unless you tick **Run commands without asking**). Every message that changed files has an **Undo these changes** button; backups are kept in `.framecut-learning/admin-backups/`. The agent's file tools cannot open `.env`, so your API keys are not sent to the model.
+
 ## Editor capabilities
 
 - Import a local video or image and analyze it in the browser.
@@ -61,4 +83,4 @@ The photo skills panel prepares and copies prompts for Qwen Image Edit 2511 or F
 
 ## Privacy and limitations
 
-Video and image analysis/editing run in the browser. Source media is not uploaded by the current app. If Nemotron is configured, prompts and limited edit metadata are sent to NVIDIA; the media remains local. Speech-model code and weights may be downloaded from Hugging Face on first transcription, and the face-detection model is downloaded from Google on first face-tracking use. Browser codec support varies, and large media may require significant memory. Cloud projects and collaboration are deferred.
+The single-file editor processes media in the browser. In AI Auto Edit, files (including selected Pexels assets) are stored by the local API server under `.autoedit-data/`; when Nemotron is configured, small frame contact sheets and speech audio chunks are sent to NVIDIA for analysis. Pexels search terms are sent to the Pexels API, and the API key remains on the server. Speech-model code and weights may be downloaded from Hugging Face on first transcription, and the face-detection model is downloaded from Google on first face-tracking use. Browser codec support varies, and large media may require significant memory. Cloud projects and collaboration are deferred.

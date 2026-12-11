@@ -51,6 +51,14 @@ export default function Landing({ onStart, onAutoEdit }: { onStart: (file: File,
             <Icon name="wand" size={14} />
             AI Auto Edit
           </button>
+          <a href="#/learning">
+            <Icon name="zap" size={14} />
+            AI Learning
+          </a>
+          <a href="#/admin">
+            <Icon name="shield" size={14} />
+            Admin
+          </a>
         </div>
         <button className="launch-button" onClick={() => input.current?.click()}>
           Start creating <Icon name="arrowRight" size={14} />

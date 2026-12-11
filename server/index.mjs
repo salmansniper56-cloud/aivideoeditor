@@ -1,5 +1,7 @@
 import { createServer } from 'node:http'
 import { cleanupOldProjects, handleAutoEdit } from './autoedit/projects.mjs'
+import { startLearningScheduler } from './learning/learner.mjs'
+import { handleLearning } from './learning/routes.mjs'
 
 const port = Number(process.env.NVIDIA_API_PORT || 3001)
 const model = process.env.NVIDIA_MODEL_ID || 'nvidia/nemotron-3-ultra-550b-a55b'
@@ -137,6 +139,7 @@ async function collectStream(response, signal) {
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1')
   if (await handleAutoEdit(request, response, url, { isAllowedOrigin: isLocalOrigin })) return
+  if (await handleLearning(request, response, url, { isAllowedOrigin: isLocalOrigin })) return
   if (url.pathname === '/api/status' && request.method === 'GET') {
     sendJson(response, 200, { configured: Boolean(apiKey), model })
     return
@@ -220,4 +223,6 @@ server.requestTimeout = 0 // large uploads can take longer than Node's default 5
 
 server.listen(port, '127.0.0.1', () => {
   console.log(`FrameCut AI API listening on http://127.0.0.1:${port}`)
+  // Self-learning: researches editing techniques in the background (see server/learning/learner.mjs).
+  startLearningScheduler()
 })

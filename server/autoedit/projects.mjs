@@ -9,6 +9,7 @@ import { direct, validateEdl } from './director.mjs'
 import { renderEdl } from './render.mjs'
 import { ensureFont } from './media.mjs'
 import { mapLimit, models, nimConfigured } from './nim.mjs'
+import { downloadPexelsAsset, pexelsConfigured, searchPexels } from './stock.mjs'
 
 const DATA_DIR = path.resolve(process.env.AUTOEDIT_DATA_DIR || path.join(process.cwd(), '.autoedit-data'))
 const MAX_FILE_BYTES = Number(process.env.AUTOEDIT_MAX_FILE_MB || 4096) * 1024 * 1024
@@ -235,7 +236,17 @@ export async function handleAutoEdit(request, response, url, { isAllowedOrigin }
   try {
     // GET /api/autoedit/status
     if (parts[0] === 'status' && method === 'GET') {
-      sendJson(response, 200, { configured: nimConfigured(), models })
+      sendJson(response, 200, { configured: nimConfigured(), stockConfigured: pexelsConfigured(), models })
+      return true
+    }
+    if (parts[0] === 'stock' && parts[1] === 'search' && method === 'GET') {
+      if (!isAllowedOrigin(request.headers.origin)) return sendJson(response, 403, { error: 'Stock search is only available to the local FrameCut app.' }), true
+      const query = url.searchParams.get('query')?.trim() ?? ''
+      const kind = url.searchParams.get('kind')
+      if (!query || query.length > 120 || !['photo', 'video'].includes(kind)) {
+        return sendJson(response, 400, { error: 'Search needs a query of 1–120 characters and a supported media type.' }), true
+      }
+      sendJson(response, 200, { results: await searchPexels(query, kind) })
       return true
     }
     if (parts[0] !== 'projects') {
@@ -264,6 +275,46 @@ export async function handleAutoEdit(request, response, url, { isAllowedOrigin }
     // GET /api/autoedit/projects/:id
     if (parts.length === 2 && method === 'GET') {
       sendJson(response, 200, publicView(project))
+      return true
+    }
+
+    // POST /api/autoedit/projects/:id/stock-import { id, kind }
+    if (parts[2] === 'stock-import' && parts.length === 3 && method === 'POST') {
+      if (!pexelsConfigured()) return sendJson(response, 503, { error: 'Pexels search is not configured. Set PEXELS_API_KEY on the API server.' }), true
+      if (project.job?.status === 'running') return sendJson(response, 409, { error: 'Wait for the current job to finish.' }), true
+      if (project.clips.length >= MAX_FILES) return sendJson(response, 400, { error: `At most ${MAX_FILES} files per project.` }), true
+      const body = await readJson(request, 1024)
+      const assetId = typeof body.id === 'string' ? body.id : ''
+      const kind = body.kind
+      if (!/^\d{1,20}$/.test(assetId) || !['photo', 'video'].includes(kind)) {
+        return sendJson(response, 400, { error: 'Choose a valid Pexels photo or video.' }), true
+      }
+
+      project.nextClip = (project.nextClip ?? project.clips.length) + 1
+      const clipId = `c${project.nextClip}`
+      const extension = kind === 'photo' ? '.jpg' : '.mp4'
+      const target = path.join(dir, 'uploads', `${clipId}${extension}`)
+      const temp = `${target}.part`
+      try {
+        const downloaded = await downloadPexelsAsset(assetId, kind, temp, MAX_FILE_BYTES)
+        await rename(temp, target)
+        const clip = {
+          id: clipId,
+          name: safeName(downloaded.name),
+          file: target,
+          size: downloaded.size,
+          uploadedAt: now(),
+          source: 'Pexels',
+          sourceUrl: downloaded.sourceUrl,
+          creator: downloaded.creator,
+        }
+        project.clips.push(clip)
+        await save(project)
+        sendJson(response, 201, publicView(project))
+      } catch (error) {
+        await rm(temp, { force: true })
+        throw error
+      }
       return true
     }
 

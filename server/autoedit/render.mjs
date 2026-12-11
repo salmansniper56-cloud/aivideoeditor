@@ -4,6 +4,7 @@ import { cpus } from 'node:os'
 import path from 'node:path'
 import { ffmpeg, ensureFont } from './media.mjs'
 import { mapLimit } from './nim.mjs'
+import { learnedLookFilters } from '../learning/store.mjs'
 
 const FPS = 30
 const PRESET = process.env.AUTOEDIT_X264_PRESET || 'fast'
@@ -102,7 +103,8 @@ async function renderSegment({ segment, clip, index, W, H, edl, runDir, signal }
   const pre = [`setpts=(PTS-STARTPTS)/${segment.speed}`, `fps=${FPS}`]
   const fill = `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}`
   const motion = motionFilter(segment.motion, W, H, D)
-  const look = LOOK_FILTERS[edl.look] ?? ''
+  // Learned looks (server/learning) were tested with FFmpeg before they were stored.
+  const look = LOOK_FILTERS[edl.look] ?? learnedLookFilters()[edl.look] ?? ''
   const post = [motion, look, 'format=yuv420p', 'setsar=1', `tpad=stop_mode=clone:stop_duration=1`].filter(Boolean).join(',')
   let graph
   if (edl.format.fit === 'blur' && clip.width && clip.height && Math.abs(clip.width / clip.height - W / H) > 0.05) {

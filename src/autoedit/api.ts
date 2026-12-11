@@ -29,6 +29,9 @@ export interface ServerClip {
   bpm?: number | null
   hasSpeech?: boolean
   frames?: ClipFrame[]
+  source?: string
+  sourceUrl?: string
+  creator?: string
 }
 
 export interface EdlSegment {
@@ -116,7 +119,20 @@ export interface Project {
 
 export interface PipelineStatus {
   configured: boolean
+  stockConfigured: boolean
   models: { director: string; directorFallback: string; vision: string; audio: string }
+}
+
+export interface StockAsset {
+  id: string
+  kind: 'photo' | 'video'
+  title: string
+  creator: string
+  sourceUrl: string
+  previewUrl: string
+  width: number | null
+  height: number | null
+  duration?: number | null
 }
 
 const BASE = '/api/autoedit'
@@ -149,6 +165,14 @@ export const createProject = () => request<Project>('/projects', { method: 'POST
 export const getProject = (id: string) => request<Project>(`/projects/${id}`)
 export const deleteClip = (id: string, clipId: string) => request<Project>(`/projects/${id}/clips/${clipId}`, { method: 'DELETE' })
 export const cancelJob = (id: string) => request<{ ok: boolean }>(`/projects/${id}/cancel`, { method: 'POST' })
+export const searchStock = (query: string, kind: StockAsset['kind']) =>
+  request<{ results: StockAsset[] }>(`/stock/search?${new URLSearchParams({ query, kind })}`)
+export const importStock = (projectId: string, asset: Pick<StockAsset, 'id' | 'kind'>) =>
+  request<Project>(`/projects/${projectId}/stock-import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(asset),
+  })
 
 export function runEdit(id: string, body: { prompt: string; options: RunOptions; revise?: boolean; edl?: Edl }) {
   return request<Project>(`/projects/${id}/run`, {

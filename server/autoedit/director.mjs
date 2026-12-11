@@ -1,9 +1,13 @@
 // The "director": a NIM LLM turns footage analysis + the user's prompt into an edit decision list (EDL).
 import { chat, extractJson, models } from './nim.mjs'
+import { learnedLookFilters, playbookForPrompt } from '../learning/store.mjs'
 
 export const ASPECTS = ['original', '16:9', '9:16', '1:1', '4:5']
 export const FITS = ['crop', 'blur']
-export const LOOKS = ['original', 'enhance', 'cinematic', 'warm', 'cool', 'vintage', 'mono', 'vibrant', 'moody', 'teal-orange', 'film']
+export const BASE_LOOKS = ['original', 'enhance', 'cinematic', 'warm', 'cool', 'vintage', 'mono', 'vibrant', 'moody', 'teal-orange', 'film']
+/** Built-in looks plus any color looks FrameCut has learned and verified (see server/learning). */
+export const LOOKS = BASE_LOOKS // kept for older imports
+export const allLooks = () => [...BASE_LOOKS, ...Object.keys(learnedLookFilters())]
 export const TRANSITIONS = ['cut', 'fade', 'dissolve', 'fadeblack', 'fadewhite', 'wipeleft', 'wiperight', 'slideleft', 'slideright', 'slideup', 'slidedown', 'smoothleft', 'smoothright', 'circleopen', 'zoomin', 'radial', 'hblur', 'pixelize']
 export const MOTIONS = ['none', 'push-in', 'pull-out', 'pan-left', 'pan-right']
 export const CAPTION_STYLES = ['bold', 'highlight', 'clean']
@@ -14,7 +18,7 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 const num = (value, fallback) => (typeof value === 'number' && Number.isFinite(value) ? value : typeof value === 'string' && value.trim() && Number.isFinite(Number(value)) ? Number(value) : fallback)
 const oneOf = (value, list, fallback) => (list.includes(value) ? value : fallback)
 
-const SYSTEM = `You are an award-winning professional video editor and director working inside an automated editing system.
+const BASE_SYSTEM = () => `You are an award-winning professional video editor and director working inside an automated editing system.
 You receive a footage log (every uploaded clip with shot descriptions from a vision model, quality/energy scores, timed speech transcripts, pauses, and music tempo) plus the user's creative brief. You return a complete edit decision list (EDL) as JSON. A renderer executes it exactly, so every number matters.
 
 Editing craft you must apply:
@@ -44,7 +48,7 @@ Return ONLY a JSON object, no prose, in exactly this shape:
  "title": "short project title",
  "summary": "2-4 sentences explaining the creative approach and structure for the user",
  "format": {"aspect": "${ASPECTS.join('|')}", "fit": "crop|blur"},
- "look": "${LOOKS.join('|')}",
+ "look": "${allLooks().join('|')}",
  "segments": [
   {"clip": "c1", "start": 0.0, "end": 3.2, "speed": 1, "transition": "${TRANSITIONS.join('|')}", "transitionDuration": 0.4, "motion": "${MOTIONS.join('|')}", "audio": "keep|mute", "volume": 1, "note": "why this shot is here (max 12 words)"}
  ],
@@ -139,7 +143,7 @@ export function validateEdl(raw, clips, options = {}) {
       aspect: oneOf(raw.format?.aspect ?? raw.aspect, ASPECTS, '16:9'),
       fit: oneOf(raw.format?.fit ?? raw.fit, FITS, 'crop'),
     },
-    look: oneOf(raw.look, LOOKS, 'enhance'),
+    look: oneOf(raw.look, allLooks(), 'enhance'),
     segments: [],
     texts: [],
     captions: { enabled: Boolean(raw.captions?.enabled), style: oneOf(raw.captions?.style, CAPTION_STYLES, 'bold') },
@@ -324,7 +328,8 @@ export function fallbackEdl(clips, options = {}) {
 /** Ask the director model for an EDL; retries once with validation feedback, then falls back to a smaller model. */
 export async function direct({ prompt, options, clips, previous, signal, log }) {
   const messages = [
-    { role: 'system', content: SYSTEM },
+    // Techniques the self-learning loop has collected are appended to the director's instructions.
+    { role: 'system', content: BASE_SYSTEM() + playbookForPrompt(prompt) },
     { role: 'user', content: userMessage({ prompt, options, clips, previous }) },
   ]
   const attempts = [

@@ -7,13 +7,16 @@ import {
   fileUrl,
   getProject,
   getStatus,
+  importStock,
   runEdit,
+  searchStock,
   uploadClip,
   type Aspect,
   type CaptionMode,
   type Edl,
   type PipelineStatus,
   type Project,
+  type StockAsset,
   type ServerClip,
 } from './api'
 import './autoedit.css'
@@ -89,6 +92,13 @@ export default function AutoEditStudio({ onExit }: { onExit: () => void }) {
   const [captions, setCaptions] = useState<CaptionMode>('auto')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [stockQuery, setStockQuery] = useState('')
+  const [stockKind, setStockKind] = useState<StockAsset['kind']>('video')
+  const [stockResults, setStockResults] = useState<StockAsset[]>([])
+  const [stockBusy, setStockBusy] = useState(false)
+  const [stockImporting, setStockImporting] = useState('')
+  const [stockError, setStockError] = useState('')
+  const [stockSearched, setStockSearched] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [viewRun, setViewRun] = useState<string | null>(null)
   const [resuming, setResuming] = useState(() => Boolean(localStorage.getItem(STORAGE_KEY)))
@@ -198,6 +208,39 @@ export default function AutoEditStudio({ onExit }: { onExit: () => void }) {
       setProject(await deleteClip(project.id, clip.id))
     } catch (e) {
       setError((e as Error).message)
+    }
+  }
+
+  const searchStockAssets = async () => {
+    const query = stockQuery.trim()
+    if (!query) {
+      setStockError('Describe a shot or enter a search phrase.')
+      return
+    }
+    setStockBusy(true)
+    setStockError('')
+    setStockSearched(true)
+    try {
+      const result = await searchStock(query, stockKind)
+      setStockResults(result.results)
+      if (!result.results.length) setStockError('No matching assets found. Try a shorter or different search.')
+    } catch (e) {
+      setStockError((e as Error).message)
+    } finally {
+      setStockBusy(false)
+    }
+  }
+
+  const addStockAsset = async (asset: StockAsset) => {
+    setStockImporting(asset.id)
+    setStockError('')
+    try {
+      const target = await ensureProject()
+      setProject(await importStock(target.id, asset))
+    } catch (e) {
+      setStockError((e as Error).message)
+    } finally {
+      setStockImporting('')
     }
   }
 
@@ -326,6 +369,11 @@ export default function AutoEditStudio({ onExit }: { onExit: () => void }) {
                           `${formatSize(clip.size)} · uploaded`
                         )}
                       </small>
+                      {clip.source === 'Pexels' && clip.sourceUrl && (
+                        <a className="ae-credit" href={clip.sourceUrl} target="_blank" rel="noreferrer">
+                          Pexels · {clip.creator || 'Creator'}
+                        </a>
+                      )}
                       {clip.summary && <p>{clip.summary}</p>}
                     </div>
                     <button className="ae-icon-btn" onClick={() => removeClip(clip)} disabled={running || busy} aria-label={`Remove ${clip.name}`}>
@@ -362,6 +410,69 @@ export default function AutoEditStudio({ onExit }: { onExit: () => void }) {
                 </li>
               ))}
             </ul>
+          </section>
+
+          <section className="ae-card">
+            <div className="ae-card-head">
+              <h2>
+                <Icon name="image" size={16} /> Pexels stock library
+              </h2>
+              <a href="https://www.pexels.com/license/" target="_blank" rel="noreferrer">
+                License
+              </a>
+            </div>
+            <p className="ae-stock-description">Search licensed stock photos and videos, then choose which assets to add to your footage. Music can still be uploaded from your device.</p>
+            {status?.stockConfigured === false && (
+              <p className="ae-stock-setup">Set <code>PEXELS_API_KEY</code> in the API server’s <code>.env</code> file and restart <code>npm run api</code>.</p>
+            )}
+            <div className="ae-stock-search">
+              <input
+                value={stockQuery}
+                onChange={(event) => setStockQuery(event.target.value)}
+                onKeyDown={(event) => event.key === 'Enter' && !stockBusy && void searchStockAssets()}
+                placeholder="Describe a shot or search phrase"
+                aria-label="Stock media search query"
+              />
+              <button type="button" className="ae-stock-prompt" onClick={() => setStockQuery(prompt)} disabled={!prompt.trim()}>
+                Use prompt
+              </button>
+            </div>
+            <div className="ae-stock-controls">
+              <div className="ae-seg" aria-label="Stock media type">
+                <button className={stockKind === 'video' ? 'active' : ''} onClick={() => setStockKind('video')}>Videos</button>
+                <button className={stockKind === 'photo' ? 'active' : ''} onClick={() => setStockKind('photo')}>Photos</button>
+              </div>
+              <button className="ae-primary" onClick={() => void searchStockAssets()} disabled={stockBusy || !status?.stockConfigured || !stockQuery.trim()}>
+                {stockBusy ? <Icon name="loader" size={14} spin /> : <Icon name="zoomIn" size={14} />}
+                Search
+              </button>
+            </div>
+            {stockError && (
+              <p className="ae-error" role="alert">
+                <Icon name="alert" size={14} /> {stockError}
+              </p>
+            )}
+            {stockSearched && stockResults.length > 0 && (
+              <ul className="ae-stock-results">
+                {stockResults.map((asset) => (
+                  <li key={`${asset.kind}-${asset.id}`}>
+                    <a className="ae-stock-preview" href={asset.sourceUrl} target="_blank" rel="noreferrer" aria-label={`View ${asset.title} on Pexels`}>
+                      <img src={asset.previewUrl} alt="" loading="lazy" />
+                      <span>{asset.kind === 'video' ? 'VIDEO' : 'PHOTO'}</span>
+                    </a>
+                    <div className="ae-stock-meta">
+                      <b title={asset.title}>{asset.creator}</b>
+                      <small>{asset.width && asset.height ? `${asset.width}×${asset.height}` : 'Pexels'}{asset.duration ? ` · ${formatTime(asset.duration)}` : ''}</small>
+                      <a href={asset.sourceUrl} target="_blank" rel="noreferrer">View on Pexels</a>
+                    </div>
+                    <button className="ae-stock-add" onClick={() => void addStockAsset(asset)} disabled={Boolean(stockImporting) || busy || running} aria-label={`Import ${asset.title}`}>
+                      {stockImporting === asset.id ? <Icon name="loader" size={14} spin /> : <Icon name="plus" size={14} />}
+                      {stockImporting === asset.id ? 'Adding' : 'Add'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           <section className="ae-card">
