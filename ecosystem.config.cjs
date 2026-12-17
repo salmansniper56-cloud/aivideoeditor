@@ -2,8 +2,9 @@ module.exports = {
   apps: [
     {
       name: 'framecut-api',
-      script: 'npm',
-      args: 'run api',
+      script: 'server/index.mjs',
+      interpreter: 'node',
+      node_args: '--env-file=.env',
       cwd: __dirname,
       env: {
         NODE_ENV: 'production',
@@ -21,8 +22,9 @@ module.exports = {
     },
     {
       name: 'framecut-dev',
-      script: 'npm',
-      args: 'run dev',
+      script: 'node_modules/vite/bin/vite.js',
+      interpreter: 'node',
+      args: '--host 0.0.0.0',
       cwd: __dirname,
       env: {
         NODE_ENV: 'development'
