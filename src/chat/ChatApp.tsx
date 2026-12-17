@@ -466,6 +466,10 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
             </div>
             <div className="sa-art-actions">
               <CopyBtn text={artifactCode.code} />
+              {artifactCode.lang === 'html' && <button className="sa-icon-btn" title="Save as PDF / print" onClick={() => {
+                const html = artifactCode.code.includes('</body>') ? artifactCode.code.replace('</body>', '<script>window.addEventListener("load",()=>setTimeout(()=>print(),400))</script></body>') : artifactCode.code + '<script>window.addEventListener("load",()=>setTimeout(()=>print(),400))</script>'
+                window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank')
+              }}><Icon name="download" size={15} /><span>PDF</span></button>}
               <button className="sa-icon-btn" title="Download" onClick={() => {
                 const blob = new Blob([artifactCode.code], { type: artifactCode.lang === 'svg' ? 'image/svg+xml' : 'text/html' })
                 const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `salmanai.${artifactCode.lang}`; a.click()

@@ -52,7 +52,7 @@ function systemPrompt({ agent, skills = [], style = 'normal' } = {}) {
   const extra = [
     STYLES[style] ?? '',
     agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace; the user can download every file you create. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
-    `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Without agent mode you cannot run their scripts; apply their guidance and write the code or content directly.'}\n${BUILTIN_SKILLS.map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
+    `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Agent mode is OFF: you cannot run scripts or create real files. For a PDF, document, report, brochure, slides or poster, write ONE complete print-ready HTML page in a ```html block (A4 pages via CSS @page, page breaks, embedded styling, images from public URLs). The user previews it and clicks Save as PDF. Do not search more than needed; never loop on searches.'}\n${BUILTIN_SKILLS.map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
     skills.length ? `The user installed these skills. Follow a skill's instructions whenever the task matches it:\n${skills.map((k) => `## Skill: ${k.name}\n${k.text}`).join('\n\n')}` : '',
   ].filter(Boolean).join('\n\n')
   return basePrompt() + (extra ? `\n\n${extra}` : '')
@@ -188,11 +188,17 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
   if (body.agent && !agentAvailable()) send(response, 'notice', { text: 'Agent mode needs the agent runner (AGENT_RUNNER_URL + AGENT_RUNNER_TOKEN). Answering without workspace tools.' })
 
   try {
+    const started = Date.now()
+    const maxToolRounds = agent ? MAX_STEPS : 6
+    let toolRounds = 0
     for (let step = 0; step < MAX_STEPS; step++) {
+      // Stop tool use after a few rounds (or when half the time budget is gone) and force a final answer.
+      const finalOnly = !agent && (toolRounds >= maxToolRounds || (deadlineMs && Date.now() - started > deadlineMs * 0.45))
+      if (finalOnly && toolRounds > 0) convo.push({ role: 'user', content: 'Stop using tools now. Using what you already have, give your complete final answer.' })
       const req = { model, messages: convo, temperature: 0.6, top_p: 0.95, max_tokens: 8192, chat_template_kwargs: { enable_thinking: Boolean(body.thinking) } }
       const attempt = async (r) => {
         try {
-          return await streamStep(response, useTools ? { ...r, tools, tool_choice: 'auto' } : r, apiKey, controller.signal, model === MODELS.ultra ? 15_000 : 0)
+          return await streamStep(response, useTools && !finalOnly ? { ...r, tools, tool_choice: 'auto' } : r, apiKey, controller.signal, model === MODELS.ultra ? 15_000 : 0)
         } catch (error) {
           // Some models/endpoints reject tool definitions: retry once without tools.
           if (useTools && error.status === 400) return await streamStep(response, r, apiKey, controller.signal)
@@ -209,7 +215,8 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         send(response, 'notice', { text: 'Nemotron Ultra is busy right now, so Nemotron Lightning answered instead.' })
         result = await attempt({ ...req, model })
       }
-      if (!result.toolCalls.length) break
+      if (!result.toolCalls.length || finalOnly) break
+      toolRounds++
       convo.push({ role: 'assistant', content: result.text || '', tool_calls: result.toolCalls.map((c, i) => ({ id: c.id || `call_${step}_${i}`, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) })
       for (const [i, call] of result.toolCalls.entries()) {
         let args = {}

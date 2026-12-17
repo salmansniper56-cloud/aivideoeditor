@@ -2,7 +2,7 @@
 import { handleChat } from '../server/chat.mjs'
 import { checkRateLimit, isAllowedOrigin, missingSettings, readBody } from './agent.mjs'
 
-export const config = { maxDuration: 60 }
+export const config = { maxDuration: 300 }
 
 function sendJson(response, status, value, headers = {}) {
   response.writeHead(status, { 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8', ...headers })
@@ -23,7 +23,6 @@ export default async function chat(request, response) {
   }
   await handleChat(request, response, {
     apiKey: process.env.NVIDIA_API_KEY.trim(),
-    deadlineMs: 55_000,
     readJson: async () => {
       try { return readBody(request) ?? {} } catch { throw Object.assign(new Error('Request body must be valid JSON.'), { status: 400 }) }
     },
