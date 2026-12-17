@@ -10,6 +10,8 @@ services:
       AGENT_MAX_ACTIONS: ${AGENT_MAX_ACTIONS:-0}
     volumes:
       - agent-workspaces:/workspaces
+    ports:
+      - "127.0.0.1:8080:8080"
     restart: unless-stopped
 
 volumes:
