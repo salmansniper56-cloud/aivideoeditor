@@ -13,7 +13,7 @@ const MODELS = {
   fast: process.env.NIM_DIRECTOR_FALLBACK_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
   vision: process.env.NIM_VISION_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
 }
-const MAX_STEPS = Number(process.env.CHAT_MAX_STEPS || 25)
+const MAX_STEPS = Number(process.env.CHAT_MAX_STEPS || 60)
 const runnerUrl = () => process.env.AGENT_RUNNER_URL?.replace(/\/$/, '')
 const runnerToken = () => process.env.AGENT_RUNNER_TOKEN?.trim()
 export const agentAvailable = () => Boolean(runnerUrl() && runnerToken())
@@ -138,6 +138,7 @@ async function streamStep(res, body, apiKey, outerSignal, firstTokenMs = 0) {
   const decoder = new TextDecoder()
   let buffer = ''
   let text = ''
+  let finish = ''
   const calls = []
   while (true) {
     const { done, value } = await reader.read()
@@ -153,6 +154,7 @@ async function streamStep(res, body, apiKey, outerSignal, firstTokenMs = 0) {
       let json
       try { json = JSON.parse(payload) } catch { continue }
       const delta = json.choices?.[0]?.delta ?? {}
+      if (json.choices?.[0]?.finish_reason) finish = json.choices[0].finish_reason
       if (delta.content || delta.reasoning_content || delta.reasoning || delta.tool_calls) started()
       const reasoning = delta.reasoning_content ?? delta.reasoning
       if (reasoning) send(res, 'thinking', { text: reasoning })
@@ -165,7 +167,7 @@ async function streamStep(res, body, apiKey, outerSignal, firstTokenMs = 0) {
       }
     }
   }
-  return { text, toolCalls: calls.filter((c) => c?.name) }
+  return { text, toolCalls: calls.filter((c) => c?.name), finish }
   } catch (error) {
     if (local.signal.reason?.message === 'SLOW_MODEL' && !outerSignal.aborted) throw Object.assign(new Error('Model was too slow to start.'), { slow: true })
     throw error
@@ -200,8 +202,11 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
   const lastUser = String([...messages].reverse().find((m) => m.role === 'user')?.content ?? '').replace(/\n\n<file name="[^"]*">[\s\S]*?<\/file>/g, '')
   const intent = agent ? { exts: [], zip: false } : detectFileIntent(lastUser)
   const fileName = suggestName(lastUser, '')
+  const partial = typeof body.partial === 'string' ? body.partial : ''
   const convo = [{ role: 'system', content: systemPrompt({ agent, skills, style: body.style }) }, ...toApiMessages(messages)]
   if (intent.exts.length || intent.zip) convo.push({ role: 'system', content: `The user wants ${intent.exts.length ? intent.exts.map((e) => `a .${e} file`).join(' and ') : 'several files (they will download them together as a ZIP)'}. Your answer MUST deliver ${intent.exts.length > 1 || intent.zip ? 'each file in its own' : 'it in a'} fenced block with info string file:${fileName}.EXT (e.g. \`\`\`file:${fileName}.${intent.exts[0] ?? 'md'}) containing the COMPLETE content in the format from your FILES rules. One short sentence before the block(s). Do not write code to generate it and do not send the user to another website.` })
+  // Continuing an answer that was cut off (server time limit): resume exactly where it stopped.
+  if (partial) convo.push({ role: 'assistant', content: partial }, { role: 'user', content: 'Your previous message was cut off. Continue EXACTLY from the last character, without repeating anything and without any preamble. If you were inside a fenced block, keep writing inside it and close it when done.' })
   send(response, 'meta', { model, agent, agentAvailable: agentAvailable(), workspace })
   if (body.agent && !agentAvailable()) send(response, 'notice', { text: 'Agent mode needs the agent runner (AGENT_RUNNER_URL + AGENT_RUNNER_TOKEN). Answering without workspace tools.' })
 
@@ -211,11 +216,12 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
     let toolRounds = 0
     let haveSource = false
     let finalText = ''
+    let continuing = false
     for (let step = 0; step < MAX_STEPS; step++) {
       // Stop tool use after a few rounds (or when half the time budget is gone) and force a final answer.
       const finalOnly = !agent && (toolRounds >= maxToolRounds || haveSource || (deadlineMs && Date.now() - started > deadlineMs * 0.45))
-      if (finalOnly && toolRounds > 0) convo.push({ role: 'user', content: (haveSource ? 'You now have a reliable source. Stop searching and give your complete final answer now, citing the source URL(s) you used.' : 'Stop using tools now. Using what you already have, give your complete final answer.') + (intent.exts.length ? ` Remember: deliver the ${intent.exts.map((e) => '.' + e).join(' and ')} file(s) inside file:${fileName}.EXT block(s).` : '') })
-      const req = { model, messages: convo, temperature: 0.6, top_p: 0.95, max_tokens: 8192, chat_template_kwargs: { enable_thinking: Boolean(body.thinking) } }
+      if (finalOnly && toolRounds > 0 && !continuing) convo.push({ role: 'user', content: (haveSource ? 'You now have a reliable source. Stop searching and give your complete final answer now, citing the source URL(s) you used.' : 'Stop using tools now. Using what you already have, give your complete final answer.') + (intent.exts.length ? ` Remember: deliver the ${intent.exts.map((e) => '.' + e).join(' and ')} file(s) inside file:${fileName}.EXT block(s).` : '') })
+      const req = { model, messages: convo, temperature: 0.6, top_p: 0.95, max_tokens: 16384, chat_template_kwargs: { enable_thinking: Boolean(body.thinking) } }
       const attempt = async (r) => {
         try {
           return await streamStep(response, useTools && !finalOnly ? { ...r, tools, tool_choice: 'auto' } : r, apiKey, controller.signal, model === MODELS.ultra ? 15_000 : 0)
@@ -235,7 +241,14 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         send(response, 'notice', { text: 'Nemotron Ultra is busy right now, so Nemotron Lightning answered instead.' })
         result = await attempt({ ...req, model })
       }
-      finalText = result.text
+      finalText = continuing ? finalText + result.text : result.text
+      // The model hit its output limit mid-answer: ask it to keep going in the same message.
+      if (!result.toolCalls.length && result.finish === 'length') {
+        convo.push({ role: 'assistant', content: result.text }, { role: 'user', content: 'Continue EXACTLY from where you stopped, without repeating anything and without any preamble. If you were inside a fenced block, keep writing inside it and close it when done.' })
+        continuing = true
+        continue
+      }
+      continuing = false
       if (!result.toolCalls.length || finalOnly) break
       toolRounds++
       convo.push({ role: 'assistant', content: result.text || '', tool_calls: result.toolCalls.map((c, i) => ({ id: c.id || `call_${step}_${i}`, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) })
@@ -253,11 +266,12 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
       }
     }
     // Guarantee: if the user asked for a file type and the model did not output that block, build it from the answer.
-    if (intent.exts.length && finalText.trim()) {
-      const body = finalText.replace(/```[^\n]*\n[\s\S]*?\n```/g, '').trim()
+    const whole = partial + finalText
+    if (intent.exts.length && whole.trim()) {
+      const body = whole.replace(/```[^\n]*\n[\s\S]*?\n```/g, '').trim()
       const name = suggestName(lastUser, body)
       for (const ext of intent.exts) {
-        if (new RegExp('```file[:=][^\\n]*\\.' + ext + '\\s*\\n', 'i').test(finalText) || !body) continue
+        if (new RegExp('```file[:=][^\\n]*\\.' + ext + '\\s*\\n', 'i').test(whole) || !body) continue
         send(response, 'text', { text: `\n\n\`\`\`file:${name}.${ext}\n${convertFor(ext, body, name)}\n\`\`\`\n` })
       }
     }

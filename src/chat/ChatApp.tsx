@@ -131,55 +131,72 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const res = await fetch('/api/chat', {
-        method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model, thinking, tools: webTools, agent: agentMode, workspace: chatId, style, skills: skills.filter((k) => k.on).map((k) => ({ name: k.name, text: k.text })), messages: history.map((m) => ({ role: m.role, content: m.content, images: m.images })) }),
-      })
-      if (!res.ok || !res.body) {
-        const j = await res.json().catch(() => ({}))
-        throw new Error(j.error ?? `Server returned HTTP ${res.status}. Is the API running (npm run api)?`)
-      }
-      const reader = res.body.getReader()
-      const dec = new TextDecoder()
-      let buf = ''
+      let answer = ''          // everything streamed so far for this answer
       let autoOpened = false
       let gotAnything = false
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buf += dec.decode(value, { stream: true })
-        const parts = buf.split('\n\n')
-        buf = parts.pop() ?? ''
-        for (const part of parts) {
-          const ev = part.match(/^event: (.*)$/m)?.[1]
-          const raw = part.match(/^data: (.*)$/m)?.[1]
-          if (!ev || !raw) continue
-          const data = JSON.parse(raw)
-          if (ev === 'text' || ev === 'error' || ev === 'files') gotAnything = true
-          if (ev === 'text') {
-            patchMsg(chatId, assistantId, (m) => {
-              const content = m.content + data.text
-              if (!autoOpened) {
-                const segs = splitSegments(content).filter((s) => s.kind === 'code')
-                const idx = segs.findIndex((s) => s.kind === 'code' && isPreviewable(s.lang))
-                if (idx >= 0) { autoOpened = true; setTimeout(() => { setArtifact({ msgId: assistantId, index: idx }); setArtifactTab('code') }) }
-              }
-              return { ...m, content }
-            })
-          } else if (ev === 'thinking') patchMsg(chatId, assistantId, (m) => ({ ...m, thinking: (m.thinking ?? '') + data.text }))
-          else if (ev === 'tool') patchMsg(chatId, assistantId, (m) => {
-            const tools = [...(m.tools ?? [])]
-            const i = tools.findIndex((t) => t.id === data.id)
-            if (i >= 0) tools[i] = data; else tools.push(data)
-            return { ...m, tools }
-          })
-          else if (ev === 'notice') patchMsg(chatId, assistantId, (m) => ({ ...m, notice: data.text }))
-          else if (ev === 'files') patchMsg(chatId, assistantId, (m) => ({ ...m, wsFiles: data }))
-          else if (ev === 'error') patchMsg(chatId, assistantId, (m) => ({ ...m, error: data.error }))
+      // A hosting time limit (e.g. Vercel's 5 minutes) can cut a long answer off. When the stream ends
+      // without the server's "done" event, ask again and continue the same message from where it stopped.
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const res = await fetch('/api/chat', {
+          method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model, thinking, tools: webTools, agent: agentMode, workspace: chatId, style, skills: skills.filter((k) => k.on).map((k) => ({ name: k.name, text: k.text })), partial: attempt > 0 ? answer : undefined, messages: history.map((m) => ({ role: m.role, content: m.content, images: m.images })) }),
+        })
+        if (!res.ok || !res.body) {
+          const j = await res.json().catch(() => ({}))
+          throw new Error(j.error ?? `Server returned HTTP ${res.status}. Is the API running (npm run api)?`)
         }
+        const reader = res.body.getReader()
+        const dec = new TextDecoder()
+        let buf = ''
+        let finished = false
+        let failed = false
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buf += dec.decode(value, { stream: true })
+            const parts = buf.split('\n\n')
+            buf = parts.pop() ?? ''
+            for (const part of parts) {
+              const ev = part.match(/^event: (.*)$/m)?.[1]
+              const raw = part.match(/^data: (.*)$/m)?.[1]
+              if (!ev || !raw) continue
+              const data = JSON.parse(raw)
+              if (ev === 'text' || ev === 'error' || ev === 'files') gotAnything = true
+              if (ev === 'done') finished = true
+              if (ev === 'text') {
+                answer += data.text
+                patchMsg(chatId, assistantId, (m) => {
+                  const content = m.content + data.text
+                  if (!autoOpened) {
+                    const segs = splitSegments(content).filter((s) => s.kind === 'code')
+                    const idx = segs.findIndex((s) => s.kind === 'code' && isPreviewable(s.lang))
+                    if (idx >= 0) { autoOpened = true; setTimeout(() => { setArtifact({ msgId: assistantId, index: idx }); setArtifactTab('code') }) }
+                  }
+                  return { ...m, content, notice: m.notice === 'Continuing…' ? undefined : m.notice }
+                })
+              } else if (ev === 'thinking') patchMsg(chatId, assistantId, (m) => ({ ...m, thinking: (m.thinking ?? '') + data.text }))
+              else if (ev === 'tool') patchMsg(chatId, assistantId, (m) => {
+                const tools = [...(m.tools ?? [])]
+                const i = tools.findIndex((t) => t.id === data.id)
+                if (i >= 0) tools[i] = data; else tools.push(data)
+                return { ...m, tools }
+              })
+              else if (ev === 'notice') patchMsg(chatId, assistantId, (m) => ({ ...m, notice: data.text }))
+              else if (ev === 'files') patchMsg(chatId, assistantId, (m) => ({ ...m, wsFiles: data }))
+              else if (ev === 'error') { failed = true; patchMsg(chatId, assistantId, (m) => ({ ...m, error: data.error })) }
+            }
+          }
+        } catch (streamError) {
+          if (controller.signal.aborted) throw streamError
+          // network drop mid-answer: fall through and continue
+        }
+        if (finished || failed || controller.signal.aborted) break
+        if (!answer.trim()) break // nothing to continue from
+        patchMsg(chatId, assistantId, (m) => ({ ...m, notice: 'Continuing…' }))
       }
       if (autoOpened) setArtifactTab('preview')
-      if (!gotAnything) patchMsg(chatId, assistantId, (m) => m.error ? m : ({ ...m, error: 'No reply came back from the server (it may have timed out). Press Retry, or switch to Nemotron Lightning.' }))
+      if (!gotAnything) patchMsg(chatId, assistantId, (m) => m.error ? m : ({ ...m, error: 'No reply came back from the server. Press Retry, or switch to Nemotron Lightning.' }))
     } catch (error) {
       if (!controller.signal.aborted) patchMsg(chatId, assistantId, (m) => ({ ...m, error: (error as Error).message }))
     } finally {
