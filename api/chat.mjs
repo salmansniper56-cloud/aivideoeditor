@@ -11,10 +11,11 @@ function sendJson(response, status, value, headers = {}) {
 
 export default async function chat(request, response) {
   if (request.method !== 'POST') return sendJson(response, 405, { error: 'Method not allowed.' }, { allow: 'POST' })
-  const missing = missingSettings()
+  const missing = missingSettings().filter((m) => process.env.CHAT_RATE_LIMIT?.trim().toLowerCase() === 'on' || !m.includes('REDIS'))
   if (missing.length) return sendJson(response, 503, { error: `Website AI is not configured. Missing Vercel settings: ${missing.join(', ')}` })
   if (!isAllowedOrigin(request.headers.origin)) return sendJson(response, 403, { error: 'This website is not allowed to use the AI. Add its URL to FRAMECUT_ALLOWED_ORIGINS in Vercel.' })
-  try {
+  // Rate limiting is OFF unless CHAT_RATE_LIMIT=on is set in Vercel (turn it on before going public).
+  if (process.env.CHAT_RATE_LIMIT?.trim().toLowerCase() === 'on') try {
     const limited = await checkRateLimit(request)
     if (limited) return sendJson(response, 429, { error: limited.message }, { 'retry-after': String(limited.retryAfter) })
   } catch (error) {
