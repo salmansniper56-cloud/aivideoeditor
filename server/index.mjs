@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { cleanupOldProjects, handleAutoEdit } from './autoedit/projects.mjs'
 import { agentSystemPrompt, readAgentReply, validateIntent } from './editor-agent-core.mjs'
 import { handleLearning } from './learning/routes.mjs'
-import { agentAvailable, builtinSkillList, downloadWorkspaceFile, handleChat } from './chat.mjs'
+import { agentAvailable, builtinSkillList, handleChat, serveWorkspaceFile } from './chat.mjs'
 
 const port = Number(process.env.NVIDIA_API_PORT || 3001)
 const model = process.env.NVIDIA_MODEL_ID || 'nvidia/nemotron-3-ultra-550b-a55b'
@@ -247,15 +247,7 @@ const server = createServer(async (request, response) => {
   if (url.pathname === '/api/platform/tasks' && await handlePlatformTask(request, response)) return
   if (await handlePlatformArtifact(request, response, url)) return
   if (url.pathname === '/api/chat-config' && request.method === 'GET') { sendJson(response, 200, { agent: agentAvailable(), skills: builtinSkillList() }); return }
-  if (url.pathname === '/api/chat-file' && request.method === 'GET') {
-    try {
-      const upstream = await downloadWorkspaceFile(url.searchParams.get('ws') ?? '', url.searchParams.get('path') ?? '')
-      if (!upstream.ok) throw new Error(`HTTP ${upstream.status}`)
-      response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': upstream.headers.get('content-disposition') || 'attachment', 'cache-control': 'no-store' })
-      response.end(Buffer.from(await upstream.arrayBuffer()))
-    } catch (error) { sendJson(response, 404, { error: `File download failed: ${error.message}` }) }
-    return
-  }
+  if (url.pathname === '/api/chat-file' && request.method === 'GET') { await serveWorkspaceFile(url, response); return }
   if (url.pathname === '/api/chat' && request.method === 'POST') {
     if (!isLocalOrigin(request.headers.origin)) { sendJson(response, 403, { error: 'Chat is only available from the local app.' }); return }
     await handleChat(request, response, { apiKey, readJson })

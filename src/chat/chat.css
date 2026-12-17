@@ -423,3 +423,12 @@
 .sa-home .sa-pop.up { bottom: auto; top: 44px; }
 .sa-home .sa-under .sa-model-menu { bottom: auto; top: 30px; }
 @media (max-width: 760px) { .sa-home .sa-pop.up { top: auto; bottom: 44px; } .sa-home .sa-under .sa-model-menu { top: auto; bottom: 32px; } }
+
+/* Agent media outputs */
+.sa-media { display: grid; gap: 12px; margin: 12px 0 4px; }
+.sa-media-item { margin: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #000; max-width: 560px; }
+.sa-media-item video, .sa-media-item img { display: block; width: 100%; max-height: 480px; object-fit: contain; background: #000; }
+.sa-media-item audio { display: block; width: 100%; padding: 12px; background: var(--panel); }
+.sa-media-item figcaption { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); font-size: 13px; color: var(--muted); }
+.sa-media-item figcaption span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-media-item figcaption a { display: inline-flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; font-weight: 600; }

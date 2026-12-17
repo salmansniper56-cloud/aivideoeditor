@@ -613,16 +613,7 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
           const files = segments.flatMap((s) => s.kind === 'code' && s.closed && fileNameOf(s.lang) ? [{ name: fileNameOf(s.lang)!, content: s.code }] : [])
           return files.length > 1 ? <ZipButton files={files} /> : null
         })()}
-        {m.wsFiles && m.wsFiles.files.length > 0 && (
-          <div className="sa-wsfiles">
-            <div className="sa-wsfiles-head"><Icon name="folder" size={14} />Files in workspace</div>
-            {m.wsFiles.files.slice(0, 40).map((f) => (
-              <a key={f.path} href={`/api/chat-file?ws=${encodeURIComponent(m.wsFiles!.workspace)}&path=${encodeURIComponent(f.path)}`} className="sa-wsfile">
-                <span className="sa-file-ext">{(f.path.split('.').pop() ?? 'file').slice(0, 4).toUpperCase()}</span><span>{f.path}</span><small>{fmtBytes(f.bytes)}</small><Icon name="download" size={13} />
-              </a>
-            ))}
-          </div>
-        )}
+        {m.wsFiles && m.wsFiles.files.length > 0 && <WorkspaceFiles ws={m.wsFiles.workspace} files={m.wsFiles.files} />}
         {m.error && <div className="sa-error"><Icon name="alert" size={14} />{m.error}</div>}
         {!m.streaming && (m.content || m.error) && (
           <div className="sa-actions">
@@ -748,5 +739,37 @@ function ZipButton({ files }: { files: { name: string; content: string }[] }) {
     <button className="sa-zip-btn" disabled={busy} onClick={async () => { setBusy(true); try { await downloadZip(zipName, files) } finally { setBusy(false) } }}>
       {busy ? <Icon name="loader" size={15} spin /> : <Icon name="download" size={15} />}Download all {files.length} files (.zip)
     </button>
+  )
+}
+
+const MEDIA = { video: /\.(mp4|webm|mov|m4v)$/i, image: /\.(png|jpe?g|gif|webp|svg)$/i, audio: /\.(mp3|wav|m4a|ogg)$/i }
+
+function WorkspaceFiles({ ws, files }: { ws: string; files: WsFile[] }) {
+  const url = (p: string, inline = false) => `/api/chat-file?ws=${encodeURIComponent(ws)}&path=${encodeURIComponent(p)}${inline ? '&inline=1' : ''}`
+  // Media made by the agent plays right in the chat (newest/largest first, max 6), like Claude shows outputs.
+  const media = files.filter((f) => f.bytes > 0 && (MEDIA.video.test(f.path) || MEDIA.image.test(f.path) || MEDIA.audio.test(f.path))).slice(0, 6)
+  return (
+    <>
+      {media.length > 0 && (
+        <div className="sa-media">
+          {media.map((f) => (
+            <figure key={f.path} className="sa-media-item">
+              {MEDIA.video.test(f.path) ? <video src={url(f.path, true)} controls playsInline preload="metadata" />
+                : MEDIA.audio.test(f.path) ? <audio src={url(f.path, true)} controls preload="metadata" />
+                : <img src={url(f.path, true)} alt={f.path} loading="lazy" />}
+              <figcaption><span>{f.path}</span><a href={url(f.path)} title={`Download ${f.path}`}><Icon name="download" size={14} />Download</a></figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+      <div className="sa-wsfiles">
+        <div className="sa-wsfiles-head"><Icon name="folder" size={14} />Files in workspace ({files.length})</div>
+        {files.slice(0, 40).map((f) => (
+          <a key={f.path} href={url(f.path)} className="sa-wsfile">
+            <span className="sa-file-ext">{(f.path.split('.').pop() ?? 'file').slice(0, 4).toUpperCase()}</span><span>{f.path}</span><small>{fmtBytes(f.bytes)}</small><Icon name="download" size={13} />
+          </a>
+        ))}
+      </div>
+    </>
   )
 }

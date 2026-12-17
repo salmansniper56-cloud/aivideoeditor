@@ -32,6 +32,29 @@ async function runnerExec(workspace, tool, args, signal) {
   return json
 }
 
+const FILE_MIME = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', gif: 'image/gif', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml', mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', pdf: 'application/pdf', html: 'text/plain; charset=utf-8', txt: 'text/plain; charset=utf-8', md: 'text/plain; charset=utf-8', json: 'application/json', csv: 'text/csv' }
+
+/** Streams a workspace file to the browser. ?inline=1 serves media/PDF inline (for players), else as a download. */
+export async function serveWorkspaceFile(url, response) {
+  const ws = url.searchParams.get('ws') ?? ''
+  const filePath = url.searchParams.get('path') ?? ''
+  if (!/^chat-[a-z0-9-]{3,48}$/.test(ws) || !filePath) { response.writeHead(400, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: 'Invalid file request.' })); return }
+  try {
+    const upstream = await downloadWorkspaceFile(ws, filePath)
+    if (!upstream.ok || !upstream.body) throw new Error(`HTTP ${upstream.status}`)
+    const ext = filePath.split('.').pop()?.toLowerCase() ?? ''
+    const name = filePath.split('/').pop().replace(/[^\w.-]+/g, '_')
+    const inline = url.searchParams.get('inline') === '1' && FILE_MIME[ext]
+    const headers = { 'content-type': inline ? FILE_MIME[ext] : 'application/octet-stream', 'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${name}"`, 'cache-control': 'private, max-age=300', 'x-content-type-options': 'nosniff' }
+    const len = upstream.headers.get('content-length'); if (len) headers['content-length'] = len
+    response.writeHead(200, headers)
+    const { Readable } = await import('node:stream')
+    Readable.fromWeb(upstream.body).pipe(response)
+  } catch (error) {
+    if (!response.headersSent) { response.writeHead(404, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: `File not available: ${error.message}` })) }
+  }
+}
+
 export async function downloadWorkspaceFile(workspace, filePath) {
   if (!agentAvailable()) throw new Error('Agent runner is not configured.')
   return fetch(`${runnerUrl()}/tasks/${encodeURIComponent(workspace)}/files/${filePath.split('/').map(encodeURIComponent).join('/')}`, { headers: { 'x-agent-runner-token': runnerToken() } })
@@ -57,7 +80,7 @@ const STYLES = {
 function systemPrompt({ agent, skills = [], style = 'normal' } = {}) {
   const extra = [
     STYLES[style] ?? '',
-    agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace; the user can download every file you create. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
+    agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace. Every file you create is shown to the user automatically in the chat: videos, images and audio play inline and every file has a download button. So never explain where to find files or how to download them; just say what you made in one or two sentences. For video/audio use ffmpeg; check the result with ffprobe before finishing. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
     `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Agent mode is OFF: you cannot run the skill scripts, so apply the skill guidance and deliver files with the file:NAME.EXT blocks described above.'}\n${BUILTIN_SKILLS.filter((k) => agent || !OFFICE_SKILLS.has(k.name)).map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
     skills.length ? `The user installed these skills. Follow a skill's instructions whenever the task matches it:\n${skills.map((k) => `## Skill: ${k.name}\n${k.text}`).join('\n\n')}` : '',
   ].filter(Boolean).join('\n\n')
@@ -263,6 +286,11 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         // Enough evidence: a page was read, or the search returned a trusted source with a useful snippet.
         if (call.name === 'read_url' && out.summary !== 'could not read page') haveSource = true
         if (call.name === 'web_search' && (out.sources ?? []).some((src) => TRUSTED.test(hostOf(src.url)))) haveSource = true
+      }
+      // Show files as soon as they exist, so a long or interrupted task still delivers what it made.
+      if (workspace && result.toolCalls.some((c) => c.name === 'bash' || c.name === 'write_file')) {
+        const listed = await runnerExec(workspace, 'list_files', {}, controller.signal).catch(() => null)
+        if (listed?.files?.length) send(response, 'files', { workspace, files: listed.files.filter((f) => !f.path.startsWith('.')).slice(0, 200) })
       }
     }
     // Guarantee: if the user asked for a file type and the model did not output that block, build it from the answer.
