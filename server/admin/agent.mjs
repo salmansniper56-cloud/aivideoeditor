@@ -12,7 +12,10 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const ENDPOINT = process.env.NIM_BASE_URL?.replace(/\/$/, '') || 'https://integrate.api.nvidia.com/v1'
 const BACKUP_DIR = path.join(LEARNING_DIR, 'admin-backups')
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.autoedit-data', '.framecut-learning'])
-const MAX_STEPS = Number(process.env.ADMIN_MAX_STEPS || 25)
+// Set ADMIN_MAX_STEPS=0 for an uninterrupted local agent turn. A positive value
+// remains useful when an owner wants a predictable time/cost boundary.
+const configuredMaxSteps = Number(process.env.ADMIN_MAX_STEPS || 0)
+const MAX_STEPS = Number.isFinite(configuredMaxSteps) && configuredMaxSteps > 0 ? configuredMaxSteps : Infinity
 const MAX_RESULT = 14_000
 
 export const adminModel = () => process.env.ADMIN_MODEL || models.director

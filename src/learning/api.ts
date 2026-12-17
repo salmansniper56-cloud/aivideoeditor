@@ -80,8 +80,10 @@ export interface LearningState {
   runs: LearningRun[]
 }
 
+const API_BASE = import.meta.env.VITE_API_URL || ''
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/learning${path}`, {
+  const response = await fetch(`${API_BASE}/api/learning${path}`, {
     ...init,
     headers: init?.body ? { 'content-type': 'application/json' } : undefined,
   })

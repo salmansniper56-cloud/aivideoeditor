@@ -1,0 +1,6 @@
+{
+  "name": "framecut-agent-runner",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs" }
+}

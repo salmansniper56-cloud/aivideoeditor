@@ -36,6 +36,81 @@ function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+async function handlePlatformPlan(request, response) {
+  if (request.method !== 'POST') return false
+  if (!isLocalOrigin(request.headers.origin)) {
+    sendJson(response, 403, { error: 'Agent planning is only available through an authenticated Agent Platform deployment.' })
+    return true
+  }
+  if (!apiKey) {
+    sendJson(response, 503, { error: 'NVIDIA_API_KEY is not configured.' })
+    return true
+  }
+  let body
+  try { body = await readJson(request, 16_384) } catch (error) { sendJson(response, error.status ?? 400, { error: error.message }); return true }
+  const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : ''
+  if (!prompt || prompt.length > 4000) { sendJson(response, 400, { error: 'Task must be between 1 and 4000 characters.' }); return true }
+  const system = `You are FrameCut Agent, a Nemotron-powered autonomous work planner. Convert the user goal into a concise, practical execution plan for an isolated cloud workspace. You can use controlled tools: repository files, shell commands, package installation, web research, browser testing, git, document generation, FFmpeg video editing, and artifact export. Never claim a tool has already run. Return ONLY JSON: {"summary":"one sentence","steps":[{"title":"max 8 words","detail":"one concise sentence","tool":"one of files|shell|web|browser|git|documents|video|artifact"}],"needsApproval":["only external, destructive, paid, upload, publish, or credential actions"]}. Include 3 to 7 steps.`
+  try {
+    const upstream = await fetch(endpoint, { method: 'POST', headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: agentModel, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.3, max_tokens: 1400, chat_template_kwargs: { enable_thinking: false } }) })
+    if (!upstream.ok) throw new Error(`NVIDIA NIM returned HTTP ${upstream.status}.`)
+    const content = String((await upstream.json()).choices?.[0]?.message?.content ?? '')
+    const start = content.indexOf('{'); const end = content.lastIndexOf('}')
+    const plan = JSON.parse(content.slice(start, end + 1))
+    if (!isRecord(plan) || typeof plan.summary !== 'string' || !Array.isArray(plan.steps) || !Array.isArray(plan.needsApproval)) throw new Error('Nemotron returned an invalid task plan.')
+    sendJson(response, 200, { plan })
+  } catch (error) {
+    sendJson(response, 502, { error: `Agent planning failed: ${error.message}` })
+  }
+  return true
+}
+
+async function handlePlatformTask(request, response) {
+  if (request.method !== 'POST') return false
+  if (!isLocalOrigin(request.headers.origin)) {
+    sendJson(response, 403, { error: 'A deployed Agent Platform must authenticate the user before starting a workspace.' })
+    return true
+  }
+  const runner = process.env.AGENT_RUNNER_URL?.replace(/\/$/, '')
+  const runnerToken = process.env.AGENT_RUNNER_TOKEN?.trim()
+  if (!runner || !runnerToken) {
+    sendJson(response, 503, { error: 'The cloud execution runner is not configured. Set AGENT_RUNNER_URL and AGENT_RUNNER_TOKEN on the API server.' })
+    return true
+  }
+  let body
+  try { body = await readJson(request, 32_768) } catch (error) { sendJson(response, error.status ?? 400, { error: error.message }); return true }
+  const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : ''
+  if (!prompt || prompt.length > 16_000) { sendJson(response, 400, { error: 'Task must be between 1 and 16000 characters.' }); return true }
+  const id = `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  try {
+    const upstream = await fetch(`${runner}/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-agent-runner-token': runnerToken }, body: JSON.stringify({ id, prompt }) })
+    const result = await upstream.json().catch(() => ({}))
+    if (!upstream.ok) throw new Error(result.error || `Runner returned HTTP ${upstream.status}.`)
+    sendJson(response, 200, result)
+  } catch (error) {
+    sendJson(response, 502, { error: `Cloud workspace failed: ${error.message}` })
+  }
+  return true
+}
+
+async function handlePlatformArtifact(request, response, url) {
+  const match = url.pathname.match(/^\/api\/platform\/tasks\/([^/]+)\/files\/(.+)$/)
+  if (!match || request.method !== 'GET') return false
+  if (!isLocalOrigin(request.headers.origin)) { sendJson(response, 403, { error: 'A deployed Agent Platform must authenticate artifact downloads.' }); return true }
+  const runner = process.env.AGENT_RUNNER_URL?.replace(/\/$/, '')
+  const runnerToken = process.env.AGENT_RUNNER_TOKEN?.trim()
+  if (!runner || !runnerToken) { sendJson(response, 503, { error: 'The cloud execution runner is not configured.' }); return true }
+  try {
+    const filePath = decodeURIComponent(match[2])
+    const upstream = await fetch(`${runner}/tasks/${encodeURIComponent(decodeURIComponent(match[1]))}/files/${filePath.split('/').map(encodeURIComponent).join('/')}`, { headers: { 'x-agent-runner-token': runnerToken } })
+    if (!upstream.ok) { const detail = await upstream.json().catch(() => ({})); throw new Error(detail.error || `Runner returned HTTP ${upstream.status}.`) }
+    const bytes = Buffer.from(await upstream.arrayBuffer())
+    response.writeHead(200, { 'content-type': upstream.headers.get('content-type') || 'application/octet-stream', 'content-disposition': upstream.headers.get('content-disposition') || 'attachment', 'cache-control': 'no-store' })
+    response.end(bytes)
+  } catch (error) { sendJson(response, 502, { error: `Artifact download failed: ${error.message}` }) }
+  return true
+}
+
 function isLocalOrigin(value) {
   if (typeof value !== 'string') return false
   try {
@@ -167,6 +242,9 @@ const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1')
   if (await handleAutoEdit(request, response, url, { isAllowedOrigin: isLocalOrigin })) return
   if (await handleLearning(request, response, url, { isAllowedOrigin: isLocalOrigin })) return
+  if (url.pathname === '/api/platform/plan' && await handlePlatformPlan(request, response)) return
+  if (url.pathname === '/api/platform/tasks' && await handlePlatformTask(request, response)) return
+  if (await handlePlatformArtifact(request, response, url)) return
   if (url.pathname === '/api/status' && request.method === 'GET') {
     sendJson(response, 200, { configured: Boolean(apiKey), model, agent: Boolean(apiKey) })
     return

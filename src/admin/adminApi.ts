@@ -59,10 +59,12 @@ export interface AdminStatus {
   chats: ChatSummary[]
 }
 
+const API_BASE = import.meta.env.VITE_API_URL || ''
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`/api/admin${path}`, {
+    response = await fetch(`${API_BASE}/api/admin${path}`, {
       ...init,
       headers: { 'content-type': 'application/json', 'x-admin-token': adminToken.get(), ...(init.headers ?? {}) },
     })
@@ -98,7 +100,7 @@ export const adminApi = {
   async send(chatId: string, text: string, onEvent: (event: string, data: Record<string, unknown>) => void) {
     let response: Response
     try {
-      response = await fetch(`/api/admin/chats/${chatId}/messages`, {
+      response = await fetch(`${API_BASE}/api/admin/chats/${chatId}/messages`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-admin-token': adminToken.get() },
         body: JSON.stringify({ text }),
@@ -115,7 +117,7 @@ export const adminApi = {
 
   /** Reconnect to a turn that is still running (e.g. after the page reloaded). Returns false if nothing is running. */
   async attach(chatId: string, onEvent: (event: string, data: Record<string, unknown>) => void) {
-    const response = await fetch(`/api/admin/chats/${chatId}/stream`, { headers: { 'x-admin-token': adminToken.get() } })
+    const response = await fetch(`${API_BASE}/api/admin/chats/${chatId}/stream`, { headers: { 'x-admin-token': adminToken.get() } })
     if (!response.ok) throw new AdminError(`Request failed (${response.status})`, response.status)
     if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) return false
     await readEvents(response, onEvent)

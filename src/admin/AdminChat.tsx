@@ -86,8 +86,7 @@ function AdminOnlyLocal({ onExit }: { onExit: () => void }) {
 }
 
 function AdminChatLocal({ onExit }: { onExit: () => void }) {
-  const [token, setToken] = useState(adminToken.get())
-  const [tokenInput, setTokenInput] = useState('')
+  void onExit
   const [needsToken, setNeedsToken] = useState(!adminToken.get())
   const [status, setStatus] = useState<AdminStatus | null>(null)
   const [chatId, setChatId] = useState<string | null>(null)
@@ -101,6 +100,8 @@ function AdminChatLocal({ onExit }: { onExit: () => void }) {
   const attaching = useRef<string | null>(null)
   const [progress, setProgress] = useState({ startedAt: 0, steps: 0, files: 0, current: '' })
   const [, tick] = useState(0)
+  const [attachments, setAttachments] = useState<File[]>([])
+  const attachInput = useRef<HTMLInputElement>(null)
 
   const handleError = useCallback((e: unknown) => {
     if (e instanceof AdminError && e.status === 401) {
@@ -273,185 +274,142 @@ function AdminChatLocal({ onExit }: { onExit: () => void }) {
       if (target) openChat(target.id)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsToken, token])
+  }, [needsToken])
 
   useEffect(() => {
     if (!busy) return
-    const timer = setInterval(() => tick((n) => n + 1), 1000)
+    const timer = setInterval(() => tick((n) => n + 1))
     return () => clearInterval(timer)
   }, [busy])
 
-  useEffect(() => {
-    if (stick.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
-  }, [items])
+  const answer = useCallback((id: string, allow: boolean) => {
+    adminApi.approve(id, allow).catch(handleError)
+  }, [handleError])
 
-  const send = async (textArg?: string) => {
-    const text = (textArg ?? input).trim()
-    if (!text) return
-    if (busy) {
-      // The agent is working: ask it something (or add an instruction) without stopping it.
-      if (!chatId) return
-      setInput('')
-      try {
-        await adminApi.ask(chatId, text)
-      } catch (e) {
-        handleError(e)
-        setInput(text)
-      }
-      return
-    }
-    setError('')
-    let id = chatId
-    if (!id) {
-      try {
-        id = (await adminApi.newChat()).chat.id
-        setChatId(id)
-      } catch (e) {
-        return handleError(e)
-      }
-    }
-    setInput('')
-    update((p) => [...p, { kind: 'user', text }])
-    const chatToUse = id
-    await runStream((onEvent) =>
-      adminApi.send(chatToUse, text, onEvent).catch((e) => {
-        if (!(e instanceof AdminError) || e.status !== 409) throw e
-        // Still busy with the previous message: drop this one and show the work in progress instead.
-        setInput(text)
-        update((p) => [...p.slice(0, -1), { kind: 'notice', text: 'Still working on your previous message — showing its progress. Send this one when it finishes.' }])
-        return adminApi.attach(chatToUse, onEvent)
-      }),
-    )
-  }
-
-  const answer = async (id: string, allow: boolean) => {
-    update((p) => p.map((it) => (it.kind === 'approval' && it.id === id ? { ...it, state: allow ? 'allowed' : 'declined' } : it)))
-    try {
-      await adminApi.approve(id, allow)
-    } catch (e) {
-      handleError(e)
-    }
-  }
-
-  const undo = async (turnId: string) => {
+  const undo = useCallback((turnId: string) => {
     if (!chatId) return
-    try {
-      const { files } = await adminApi.undo(chatId, turnId)
-      update((p) => [...p.filter((it) => !(it.kind === 'files' && it.turnId === turnId)), { kind: 'notice', text: `Undid changes to ${files.join(', ')}.` }])
-    } catch (e) {
-      handleError(e)
-    }
-  }
+    adminApi.undo(chatId, turnId).then(loadStatus).catch(handleError)
+  }, [chatId, handleError, loadStatus])
 
-  if (needsToken) {
-    return (
-      <div className="adm adm-login">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            adminToken.set(tokenInput.trim())
-            setToken(tokenInput.trim())
-            setNeedsToken(false)
-          }}
-        >
-          <Icon name="shield" size={28} />
-          <h2>Admin access</h2>
-          <p>
-            Run <code>npm run admin</code> in the FrameCut folder and paste the admin token it prints (also saved in <code>.framecut-learning/admin-token.txt</code>).
-          </p>
-          <input autoFocus value={tokenInput} onChange={(e) => setTokenInput(e.target.value)} placeholder="Admin token" />
-          <div className="adm-row">
-            <button type="button" className="adm-btn" onClick={onExit}>
-              Back
-            </button>
-            <button className="adm-btn primary" disabled={!tokenInput.trim()}>
-              Open admin
-            </button>
-          </div>
-        </form>
-      </div>
-    )
-  }
+  const sendMessage = useCallback(async () => {
+    if ((!input.trim() && attachments.length === 0) || busy) return
+    const text = input.trim()
+    setInput('')
+    setError('')
+    const attached = [...attachments]
+    setAttachments([])
+    update((p) => [...p, { kind: 'user', text: text || `[${attached.length} file(s) attached]` }])
+    if (!chatId) return
+    runStream((onEvent) => adminApi.send(chatId, text, onEvent))
+  }, [chatId, input, busy, attachments])
 
   return (
     <div className="adm">
       <aside className="adm-side">
-        <button className="adm-back" onClick={onExit}>
-          <Icon name="arrowLeft" size={15} /> FrameCut
-        </button>
-        <button
-          className="adm-btn primary wide"
-          disabled={busy}
-          onClick={() => {
+        <div className="adm-side-header">
+          <div className="adm-side-title">FrameCut Admin</div>
+          <button className="adm-new-chat" onClick={() => {
             setChatId(null)
             setItems([])
-          }}
-        >
-          <Icon name="plus" size={14} /> New chat
-        </button>
+            loadStatus()
+          }}>
+            <Icon name="plus" size={12} /> New chat
+          </button>
+        </div>
+
         <div className="adm-chats">
           {status?.chats.map((c) => (
-            <div key={c.id} className={`adm-chat ${c.id === chatId ? 'active' : ''}`}>
-              <button disabled={busy} onClick={() => openChat(c.id)}>
-                {c.title}
-              </button>
-              <button
-                className="adm-del"
-                title="Delete chat"
-                disabled={busy}
-                onClick={async () => {
-                  await adminApi.deleteChat(c.id).catch(handleError)
-                  if (c.id === chatId) {
-                    setChatId(null)
-                    setItems([])
-                  }
-                  loadStatus()
-                }}
-              >
+            <div key={c.id} className={`adm-chat ${c.id === chatId ? 'adm-chat-active' : ''}`} onClick={() => openChat(c.id)}>
+              <div className="adm-chat-title">{c.title}</div>
+              <div className="adm-chat-meta">{c.updatedAt}</div>
+              <button className="adm-del" title="Delete chat" disabled={busy} onClick={(e) => {
+                e.stopPropagation()
+                adminApi.deleteChat(c.id).catch(handleError)
+                if (c.id === chatId) {
+                  setChatId(null)
+                  setItems([])
+                }
+                loadStatus()
+              }}>
                 <Icon name="trash" size={13} />
               </button>
             </div>
           ))}
         </div>
+
         <div className="adm-side-foot">
-          <div className="adm-autonomous" style={{ marginBottom: 12, padding: 10, borderRadius: 8, background: status?.settings.autoRunCommands ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${status?.settings.autoRunCommands ? '#22c55e' : '#ef4444'}` }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', width: '100%' }}>
-              <input
-                type="checkbox"
-                checked={status?.settings.autoRunCommands ?? false}
-                onChange={async (e) => { await adminApi.settings({ autoRunCommands: e.target.checked }).catch(handleError); loadStatus() }}
-                style={{ width: 18, height: 18, accentColor: '#22c55e' }}
-              />
-              <span style={{ fontWeight: 600, color: status?.settings.autoRunCommands ? '#22c55e' : '#ef4444', fontSize: 14 }}>
-                {status?.settings.autoRunCommands ? '🤖 Autonomous Mode: ON' : '🤖 Autonomous Mode: OFF'}
-              </span>
-            </label>
-            <small style={{ display: 'block', marginTop: 6, color: '#888', fontSize: 12 }}>
-              {status?.settings.autoRunCommands
-                ? 'Agent runs fully autonomously — approves all commands, keeps working until done.'
-                : 'Agent will ask before running commands.'}
-            </small>
+          <div className="adm-side-section">
+            <div className="adm-section-label">Agent Behavior</div>
+            <div className="adm-autonomous" data-active={status?.settings.autoRunCommands ? 'true' : 'false'}>
+              <div className="adm-autonomous-header">
+                <div className="adm-autonomous-icon">
+                  <Icon name={status?.settings.autoRunCommands ? 'zap' : 'sparkles'} size={18} />
+                </div>
+                <div className="adm-autonomous-title">
+                  <div className="adm-autonomous-title-text" data-active={status?.settings.autoRunCommands ? 'true' : 'false'}>
+                    {status?.settings.autoRunCommands ? '🤖 Autonomous Mode: ON' : '🤖 Autonomous Mode: OFF'}
+                  </div>
+                  <div className="adm-autonomous-desc" data-active={status?.settings.autoRunCommands ? 'true' : 'false'}>
+                    {status?.settings.autoRunCommands
+                      ? 'Agent runs fully autonomously — approves all commands, keeps working until done.'
+                      : 'Agent will ask before running commands.'}
+                  </div>
+                </div>
+                <label className="adm-toggle">
+                  <input
+                    type="checkbox"
+                    checked={status?.settings.autoRunCommands ?? false}
+                    onChange={async (e) => { await adminApi.settings({ autoRunCommands: e.target.checked }).catch(handleError); loadStatus() }}
+                  />
+                  <span className="adm-toggle-slider" />
+                </label>
+              </div>
+            </div>
           </div>
-          <label className="adm-speed">
-            Speed
-            <select value={status?.settings.speed ?? 'balanced'} onChange={async (e) => { await adminApi.settings({ speed: e.target.value }).catch(handleError); loadStatus() }}>
-              {Object.entries(status?.speeds ?? { balanced: 'Balanced' }).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <input type="checkbox" checked={showThinking} onChange={(e) => setShowThinking(e.target.checked)} />
-            Show the agent's thinking
-          </label>
-          <button className="adm-link" onClick={() => adminApi.restartApi().then(loadStatus).catch(handleError)}>
-            <Icon name="rotate" size={12} /> Restart API server
-          </button>
-          <small>
-            {status ? `${status.model.split('/').pop()} · API ${status.apiRunning ? 'running' : 'stopped'}` : 'connecting…'}
-          </small>
+
+          <div className="adm-side-section">
+            <div className="adm-section-label">Settings</div>
+            <div className="adm-setting">
+              <div className="adm-setting-label">
+                <span className="adm-setting-title">Speed</span>
+                <span className="adm-setting-desc">How fast the agent works</span>
+              </div>
+              <select className="adm-select" value={status?.settings.speed ?? 'balanced'} onChange={async (e) => { await adminApi.settings({ speed: e.target.value }).catch(handleError); loadStatus() }}>
+                {Object.entries(status?.speeds ?? { balanced: 'Balanced' }).map(([key, label]) => (
+                  <option key={key} value={key}>{label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="adm-setting inline">
+              <div className="adm-setting-label">
+                <span className="adm-setting-title">Show thinking</span>
+                <span className="adm-setting-desc">Display the agent's reasoning</span>
+              </div>
+              <label className="adm-toggle">
+                <input type="checkbox" checked={showThinking} onChange={(e) => setShowThinking(e.target.checked)} />
+                <span className="adm-toggle-slider" />
+              </label>
+            </div>
+          </div>
+
+          <div className="adm-side-section">
+            <div className="adm-section-label">System</div>
+            <div className="adm-setting inline">
+              <div className="adm-setting-label">
+                <span className="adm-setting-title">API Server</span>
+                <span className="adm-setting-desc">
+                  {status ? `${status.model.split('/').pop()} · ${status.apiRunning ? 'Running' : 'Stopped'}` : 'Connecting…'}
+                </span>
+              </div>
+              <button className="adm-btn" onClick={() => adminApi.restartApi().then(loadStatus).catch(handleError)}>
+                <Icon name="rotate" size={12} /> Restart
+              </button>
+            </div>
+            <div className="adm-status-badge" data-status={status?.apiRunning ? 'running' : 'stopped'}>
+              <span className="adm-status-dot" />
+              {status?.apiRunning ? 'API Running' : 'API Stopped'}
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -473,7 +431,7 @@ function AdminChatLocal({ onExit }: { onExit: () => void }) {
               <p>Ask anything about the code, or tell it what to build. It edits the project live, checks its work, and restarts the server for you. Every change can be undone.</p>
               <div className="adm-examples">
                 {['Explain how the auto-edit pipeline works', 'Add a "whip pan" transition to the auto editor', 'Add a dark/light theme toggle to the landing page', 'What should we build next to get more users?'].map((ex) => (
-                  <button key={ex} onClick={() => send(ex)}>
+                  <button key={ex} onClick={() => sendMessage()}>
                     {ex}
                   </button>
                 ))}
@@ -503,16 +461,30 @@ function AdminChatLocal({ onExit }: { onExit: () => void }) {
           className="adm-input"
           onSubmit={(e) => {
             e.preventDefault()
-            send()
+            sendMessage()
           }}
         >
+          <button type="button" className="adm-attach-btn" title="Attach screenshot" onClick={() => attachInput.current?.click()}>
+            +
+          </button>
+          <input
+            ref={attachInput}
+            type="file"
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? [])
+              setAttachments((prev) => [...prev, ...files])
+              e.target.value = ''
+            }}
+          />
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                send()
+                sendMessage()
               }
             }}
             placeholder={busy ? 'Ask how it’s going, or add an instruction — the agent keeps working (Enter to send)' : 'Tell the agent what to change or ask it anything (Enter to send, Shift+Enter for a new line)'}
@@ -523,7 +495,7 @@ function AdminChatLocal({ onExit }: { onExit: () => void }) {
               <Icon name="x" size={14} /> Stop
             </button>
           )}
-          <button className="adm-btn primary" disabled={!input.trim()}>
+          <button className="adm-btn primary" disabled={!input.trim() && attachments.length === 0}>
             <Icon name="arrowUp" size={14} /> {busy ? 'Ask' : 'Send'}
           </button>
         </form>

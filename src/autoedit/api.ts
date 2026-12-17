@@ -149,7 +149,8 @@ export interface StockAsset {
   duration?: number | null
 }
 
-const BASE = '/api/autoedit'
+const API_BASE = import.meta.env.VITE_API_URL || ''
+const BASE = `${API_BASE}/api/autoedit`
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response

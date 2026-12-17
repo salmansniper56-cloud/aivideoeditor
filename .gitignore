@@ -6,3 +6,5 @@ dist/
 !.env.example
 .autoedit-data/
 .framecut-learning/
+logs/
+*.log

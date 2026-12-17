@@ -27,6 +27,12 @@ The editor can use `nvidia/nemotron-3-ultra-550b-a55b` through NVIDIA's OpenAI-c
 
 The API server binds to localhost, accepts planning requests only from a local FrameCut origin, and proxies streamed NIM responses into a validated edit plan. This API has no user authentication and is intended for local development only. Do not expose it publicly; a deployed app needs a secured server endpoint and usage limits. Never expose the NVIDIA key to the browser.
 
+## Local maintainer agent
+
+Open `/#/admin` locally. It is FrameCut's supervised maintainer agent: it reads the project, plans the work with NVIDIA Nemotron, edits source files, checks its changes, and can install a package or download a development dependency when you approve the command. This is for developing FrameCut itself — for example, you can ask it to add a PDF/Word export workflow, a new video-editing capability, or a new connected service.
+
+Start it with `npm run admin` and then `npm run dev`. The first terminal prints an admin token. It has no artificial per-task step cap by default (`ADMIN_MAX_STEPS=0`). Every shell command is presented for approval by default, every changed file is backed up, and each completed turn can be undone. If you intentionally want unattended local development, set `ADMIN_AUTO_RUN_COMMANDS=true` in the local `.env`. The agent deliberately runs only on the computer where the repository exists. Never expose this route to public visitors: arbitrary project editing and package installation require a per-user sandbox, authentication, limits, and an audit trail before they can be offered as a hosted feature.
+
 ## Hosted editor chat (Vercel)
 
 The public Vercel site uses the same-origin functions in `api/status.mjs` and `api/agent.mjs`; the local API server above is not exposed. The hosted chat fails closed unless its NVIDIA secret, allowed origins, and Upstash Redis rate limiter are configured.
