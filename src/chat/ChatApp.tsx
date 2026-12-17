@@ -13,8 +13,8 @@ type ArtifactRef = { msgId: string; index: number }
 const STORE = 'salmanai.chats.v1'
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36)
 const MODELS = [
-  { id: 'ultra', name: 'Nemotron Ultra', desc: 'Most capable, for hard tasks' },
-  { id: 'fast', name: 'Nemotron Lightning', desc: 'Fastest, for everyday tasks' },
+  { id: 'fast', name: 'Nemotron Lightning', desc: 'Fast, for everyday tasks' },
+  { id: 'ultra', name: 'Nemotron Ultra', desc: 'Most capable, can be slow when busy' },
 ]
 const SUGGESTIONS = [
   { icon: 'sparkles', label: 'Write', prompt: 'Write a catchy Instagram caption for a new car launch reel' },
@@ -48,7 +48,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   const [activeId, setActiveId] = useState<string | null>(null)
   const [input, setInput] = useState('')
   const [pending, setPending] = useState<{ name: string; text?: string; image?: string }[]>([])
-  const [model, setModel] = useState(() => localStorage.getItem('salmanai.model') ?? 'ultra')
+  const [model, setModel] = useState(() => localStorage.getItem('salmanai.model.v2') ?? 'fast')
   const [thinking, setThinking] = useState(() => localStorage.getItem('salmanai.thinking') === '1')
   const [webTools, setWebTools] = useState(() => localStorage.getItem('salmanai.web') !== '0')
   const [agentMode, setAgentMode] = useState(() => ls('salmanai.agent', '0') === '1')
@@ -80,7 +80,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
     }, 300)
     return () => clearTimeout(t)
   }, [chats])
-  useEffect(() => { localStorage.setItem('salmanai.model', model) }, [model])
+  useEffect(() => { localStorage.setItem('salmanai.model.v2', model) }, [model])
   useEffect(() => { localStorage.setItem('salmanai.thinking', thinking ? '1' : '0') }, [thinking])
   useEffect(() => { localStorage.setItem('salmanai.web', webTools ? '1' : '0') }, [webTools])
   useEffect(() => { localStorage.setItem('salmanai.agent', agentMode ? '1' : '0') }, [agentMode])
@@ -122,6 +122,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
       const dec = new TextDecoder()
       let buf = ''
       let autoOpened = false
+      let gotAnything = false
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
@@ -133,6 +134,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
           const raw = part.match(/^data: (.*)$/m)?.[1]
           if (!ev || !raw) continue
           const data = JSON.parse(raw)
+          if (ev === 'text' || ev === 'error' || ev === 'files') gotAnything = true
           if (ev === 'text') {
             patchMsg(chatId, assistantId, (m) => {
               const content = m.content + data.text
@@ -156,6 +158,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
         }
       }
       if (autoOpened) setArtifactTab('preview')
+      if (!gotAnything) patchMsg(chatId, assistantId, (m) => m.error ? m : ({ ...m, error: 'No reply came back from the server (it may have timed out). Press Retry, or switch to Nemotron Lightning.' }))
     } catch (error) {
       if (!controller.signal.aborted) patchMsg(chatId, assistantId, (m) => ({ ...m, error: (error as Error).message }))
     } finally {
@@ -337,7 +340,9 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
         <header className="sa-topbar">
           {!sidebarOpen && <button className="sa-icon-btn" onClick={() => setSidebarOpen(true)}><Icon name="rows" size={18} /></button>}
           {!sidebarOpen && <button className="sa-icon-btn" title="New chat" onClick={newChat}><Icon name="plus" size={18} /></button>}
-          <div className="sa-title">{active?.title ?? ''}</div>
+          {active && <div className="sa-title">{active.title}<Icon name="chevronDown" size={13} /></div>}
+          <div className="sa-top-spacer" />
+          {active && <button className="sa-share" onClick={() => { void navigator.clipboard.writeText(active.messages.map((m) => `${m.role === 'user' ? 'You' : 'SalmanAI'}: ${m.content}`).join('\n\n')); alert('Chat copied to clipboard') }}>Copy chat</button>}
         </header>
 
         {!active ? (
@@ -452,7 +457,6 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
   const waiting = m.streaming && !m.content && !m.thinking && !m.tools?.length
   return (
     <div className="sa-asst">
-      <div className="sa-asst-mark"><Icon name="sparkles" size={16} /></div>
       <div className="sa-asst-body">
         {m.thinking && (
           <div className="sa-think">
@@ -515,6 +519,7 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
             {last && <button className="sa-icon-btn" title="Retry" onClick={onRetry}><Icon name="repeat" size={14} /></button>}
           </div>
         )}
+        {last && <div className={`sa-tail-mark ${m.streaming ? 'busy' : ''}`}><Icon name="sparkles" size={22} /></div>}
       </div>
     </div>
   )

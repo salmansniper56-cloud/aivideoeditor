@@ -22,6 +22,7 @@ export default async function chat(request, response) {
   }
   await handleChat(request, response, {
     apiKey: process.env.NVIDIA_API_KEY.trim(),
+    deadlineMs: 55_000,
     readJson: async () => {
       try { return readBody(request) ?? {} } catch { throw Object.assign(new Error('Request body must be valid JSON.'), { status: 400 }) }
     },

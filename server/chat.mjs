@@ -95,7 +95,15 @@ function toApiMessages(messages) {
 }
 
 /** Streams one completion; returns { text, toolCalls }. */
-async function streamStep(res, body, apiKey, signal) {
+async function streamStep(res, body, apiKey, outerSignal, firstTokenMs = 0) {
+  // Abort if the model has not started answering within firstTokenMs (busy/slow endpoint).
+  const local = new AbortController()
+  const onOuter = () => local.abort(outerSignal.reason)
+  outerSignal.addEventListener('abort', onOuter, { once: true })
+  let slowTimer = firstTokenMs ? setTimeout(() => local.abort(new Error('SLOW_MODEL')), firstTokenMs) : null
+  const started = () => { if (slowTimer) { clearTimeout(slowTimer); slowTimer = null } }
+  const signal = local.signal
+  try {
   const upstream = await fetch(`${BASE}/chat/completions`, { method: 'POST', signal, headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', accept: 'text/event-stream' }, body: JSON.stringify({ ...body, stream: true }) })
   if (!upstream.ok) {
     const detail = (await upstream.text().catch(() => '')).slice(0, 300)
@@ -120,6 +128,7 @@ async function streamStep(res, body, apiKey, signal) {
       let json
       try { json = JSON.parse(payload) } catch { continue }
       const delta = json.choices?.[0]?.delta ?? {}
+      if (delta.content || delta.reasoning_content || delta.reasoning || delta.tool_calls) started()
       const reasoning = delta.reasoning_content ?? delta.reasoning
       if (reasoning) send(res, 'thinking', { text: reasoning })
       if (delta.content) { text += delta.content; send(res, 'text', { text: delta.content }) }
@@ -132,9 +141,16 @@ async function streamStep(res, body, apiKey, signal) {
     }
   }
   return { text, toolCalls: calls.filter((c) => c?.name) }
+  } catch (error) {
+    if (local.signal.reason?.message === 'SLOW_MODEL' && !outerSignal.aborted) throw Object.assign(new Error('Model was too slow to start.'), { slow: true })
+    throw error
+  } finally {
+    if (slowTimer) clearTimeout(slowTimer)
+    outerSignal.removeEventListener('abort', onOuter)
+  }
 }
 
-export async function handleChat(request, response, { apiKey, readJson }) {
+export async function handleChat(request, response, { apiKey, readJson, deadlineMs = 0 }) {
   let body
   try { body = await readJson(request, 25_000_000) } catch (error) {
     response.writeHead(error.status ?? 400, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: error.message })); return
@@ -148,7 +164,9 @@ export async function handleChat(request, response, { apiKey, readJson }) {
   response.on('close', () => controller.abort())
 
   const hasImages = messages.some((m) => m.images?.length)
-  const model = hasImages ? MODELS.vision : MODELS[body.model] ?? MODELS.ultra
+  let model = hasImages ? MODELS.vision : MODELS[body.model] ?? MODELS.fast
+  // On hosts with a hard time limit (Vercel), finish cleanly before the platform kills the request.
+  const deadline = deadlineMs ? setTimeout(() => { send(response, 'error', { error: 'This answer took longer than the server time limit. Try Nemotron Lightning, turn off Think, or ask for a shorter answer.' }); controller.abort() }, deadlineMs) : null
   const agent = Boolean(body.agent) && agentAvailable() && !hasImages
   const workspace = agent ? `chat-${String(body.workspace ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'default'}` : null
   const tools = [...(body.tools !== false ? TOOLS : []), ...(agent ? AGENT_TOOLS : [])]
@@ -161,13 +179,24 @@ export async function handleChat(request, response, { apiKey, readJson }) {
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
       const req = { model, messages: convo, temperature: 0.6, top_p: 0.95, max_tokens: 8192, chat_template_kwargs: { enable_thinking: Boolean(body.thinking) } }
+      const attempt = async (r) => {
+        try {
+          return await streamStep(response, useTools ? { ...r, tools, tool_choice: 'auto' } : r, apiKey, controller.signal, model === MODELS.ultra ? 15_000 : 0)
+        } catch (error) {
+          // Some models/endpoints reject tool definitions: retry once without tools.
+          if (useTools && error.status === 400) return await streamStep(response, r, apiKey, controller.signal)
+          throw error
+        }
+      }
       let result
       try {
-        result = await streamStep(response, useTools ? { ...req, tools, tool_choice: 'auto' } : req, apiKey, controller.signal)
+        result = await attempt(req)
       } catch (error) {
-        // Some models/endpoints reject tool definitions: retry once without tools.
-        if (useTools && error.status === 400) result = await streamStep(response, req, apiKey, controller.signal)
-        else throw error
+        if (!(error.slow || error.status === 429 || error.status >= 500) || model === MODELS.fast) throw error
+        // Ultra is busy or slow on NVIDIA's shared endpoint: fall back to the fast model.
+        model = MODELS.fast
+        send(response, 'notice', { text: 'Nemotron Ultra is busy right now, so Nemotron Lightning answered instead.' })
+        result = await attempt({ ...req, model })
       }
       if (!result.toolCalls.length) break
       convo.push({ role: 'assistant', content: result.text || '', tool_calls: result.toolCalls.map((c, i) => ({ id: c.id || `call_${step}_${i}`, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) })
@@ -188,6 +217,8 @@ export async function handleChat(request, response, { apiKey, readJson }) {
     send(response, 'done', {})
   } catch (error) {
     if (!controller.signal.aborted) send(response, 'error', { error: error.message })
+  } finally {
+    if (deadline) clearTimeout(deadline)
   }
   response.end()
 }
