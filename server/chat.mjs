@@ -7,14 +7,52 @@ const MODELS = {
   fast: process.env.NIM_DIRECTOR_FALLBACK_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b',
   vision: process.env.NIM_VISION_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
 }
-const MAX_STEPS = 8
+const MAX_STEPS = Number(process.env.CHAT_MAX_STEPS || 25)
+const runnerUrl = () => process.env.AGENT_RUNNER_URL?.replace(/\/$/, '')
+const runnerToken = () => process.env.AGENT_RUNNER_TOKEN?.trim()
+export const agentAvailable = () => Boolean(runnerUrl() && runnerToken())
+
+const AGENT_TOOLS = [
+  { type: 'function', function: { name: 'bash', description: 'Run a shell command in your persistent Linux workspace (Node 22, Python 3, git, ffmpeg, curl available; you can npm/pip install). Returns exit code and output.', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } } },
+  { type: 'function', function: { name: 'write_file', description: 'Create or overwrite a file in the workspace.', parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] } } },
+  { type: 'function', function: { name: 'read_file', description: 'Read a text file from the workspace.', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } },
+  { type: 'function', function: { name: 'list_files', description: 'List all files in the workspace.', parameters: { type: 'object', properties: {} } } },
+]
+
+async function runnerExec(workspace, tool, args, signal) {
+  const res = await fetch(`${runnerUrl()}/workspaces/${encodeURIComponent(workspace)}/exec`, { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-agent-runner-token': runnerToken() }, body: JSON.stringify({ tool, args }) })
+  const json = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(json.error || `Runner returned HTTP ${res.status}`)
+  return json
+}
+
+export async function downloadWorkspaceFile(workspace, filePath) {
+  if (!agentAvailable()) throw new Error('Agent runner is not configured.')
+  return fetch(`${runnerUrl()}/tasks/${encodeURIComponent(workspace)}/files/${filePath.split('/').map(encodeURIComponent).join('/')}`, { headers: { 'x-agent-runner-token': runnerToken() } })
+}
 
 const TOOLS = [
   { type: 'function', function: { name: 'web_search', description: 'Search the web for current information. Use for news, prices, recent facts, or anything you are unsure of.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
   { type: 'function', function: { name: 'read_url', description: 'Fetch a public web page and return its readable text.', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
 ]
 
-function systemPrompt() {
+const STYLES = {
+  normal: '',
+  concise: 'Style: be brief and to the point. Short paragraphs, minimal preamble.',
+  explanatory: 'Style: teach. Explain the reasoning and concepts step by step with examples.',
+  formal: 'Style: clear, formal, professional prose.',
+}
+
+function systemPrompt({ agent, skills = [], style = 'normal' } = {}) {
+  const extra = [
+    STYLES[style] ?? '',
+    agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace; the user can download every file you create. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
+    skills.length ? `The user installed these skills. Follow a skill's instructions whenever the task matches it:\n${skills.map((k) => `## Skill: ${k.name}\n${k.text}`).join('\n\n')}` : '',
+  ].filter(Boolean).join('\n\n')
+  return basePrompt() + (extra ? `\n\n${extra}` : '')
+}
+
+function basePrompt() {
   const now = new Date().toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short', timeZone: 'Asia/Karachi' })
   return `You are SalmanAI, a helpful, thoughtful AI assistant built on NVIDIA Nemotron. Current date: ${now}.
 - Answer in the user's language (including Roman Urdu if they write that way).
@@ -26,8 +64,14 @@ function systemPrompt() {
 
 const send = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
 
-async function runTool(name, args, signal) {
+async function runTool(name, args, signal, workspace) {
   try {
+    if (['bash', 'write_file', 'read_file', 'list_files'].includes(name)) {
+      if (!workspace) return { summary: 'agent mode is off', content: 'Workspace tools are unavailable.' }
+      const r = await runnerExec(workspace, name, args, signal)
+      const text = r.files ? r.files.map((f) => `${f.path} (${f.bytes} bytes)`).join('\n') || '(empty workspace)' : String(r.output ?? '')
+      return { summary: name === 'bash' ? `exit ${r.code}` : name === 'write_file' ? 'saved' : 'done', content: name === 'bash' ? `exit code ${r.code}\n${text}` : text, output: text.slice(-6000), code: r.code }
+    }
     if (name === 'web_search') {
       const results = await webSearch(String(args.query ?? ''), { count: 6, signal })
       return { summary: `${results.length} results`, content: JSON.stringify(results), sources: results.map((r) => ({ title: r.title, url: r.url })) }
@@ -105,16 +149,21 @@ export async function handleChat(request, response, { apiKey, readJson }) {
 
   const hasImages = messages.some((m) => m.images?.length)
   const model = hasImages ? MODELS.vision : MODELS[body.model] ?? MODELS.ultra
-  const useTools = !hasImages && body.tools !== false
-  const convo = [{ role: 'system', content: systemPrompt() }, ...toApiMessages(messages)]
-  send(response, 'meta', { model })
+  const agent = Boolean(body.agent) && agentAvailable() && !hasImages
+  const workspace = agent ? `chat-${String(body.workspace ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'default'}` : null
+  const tools = [...(body.tools !== false ? TOOLS : []), ...(agent ? AGENT_TOOLS : [])]
+  const useTools = !hasImages && tools.length > 0
+  const skills = (Array.isArray(body.skills) ? body.skills : []).filter((k) => typeof k?.name === 'string' && typeof k?.text === 'string').slice(0, 12).map((k) => ({ name: k.name.slice(0, 60), text: k.text.slice(0, 6000) }))
+  const convo = [{ role: 'system', content: systemPrompt({ agent, skills, style: body.style }) }, ...toApiMessages(messages)]
+  send(response, 'meta', { model, agent, agentAvailable: agentAvailable(), workspace })
+  if (body.agent && !agentAvailable()) send(response, 'notice', { text: 'Agent mode needs the agent runner (AGENT_RUNNER_URL + AGENT_RUNNER_TOKEN). Answering without workspace tools.' })
 
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
       const req = { model, messages: convo, temperature: 0.6, top_p: 0.95, max_tokens: 8192, chat_template_kwargs: { enable_thinking: Boolean(body.thinking) } }
       let result
       try {
-        result = await streamStep(response, useTools ? { ...req, tools: TOOLS, tool_choice: 'auto' } : req, apiKey, controller.signal)
+        result = await streamStep(response, useTools ? { ...req, tools, tool_choice: 'auto' } : req, apiKey, controller.signal)
       } catch (error) {
         // Some models/endpoints reject tool definitions: retry once without tools.
         if (useTools && error.status === 400) result = await streamStep(response, req, apiKey, controller.signal)
@@ -127,10 +176,14 @@ export async function handleChat(request, response, { apiKey, readJson }) {
         try { args = JSON.parse(call.args || '{}') } catch {}
         const id = call.id || `call_${step}_${i}`
         send(response, 'tool', { id, name: call.name, input: args, status: 'running' })
-        const out = await runTool(call.name, args, controller.signal)
-        send(response, 'tool', { id, name: call.name, input: args, status: 'done', summary: out.summary, sources: out.sources ?? [] })
+        const out = await runTool(call.name, args, controller.signal, workspace)
+        send(response, 'tool', { id, name: call.name, input: call.name === 'write_file' ? { path: args.path, content: String(args.content ?? '').slice(0, 4000) } : args, status: 'done', summary: out.summary, sources: out.sources ?? [], output: out.output, code: out.code })
         convo.push({ role: 'tool', tool_call_id: id, content: out.content.slice(0, 24_000) })
       }
+    }
+    if (workspace) {
+      const listed = await runnerExec(workspace, 'list_files', {}, controller.signal).catch(() => null)
+      if (listed?.files?.length) send(response, 'files', { workspace, files: listed.files.filter((f) => !f.path.startsWith('.')).slice(0, 200) })
     }
     send(response, 'done', {})
   } catch (error) {

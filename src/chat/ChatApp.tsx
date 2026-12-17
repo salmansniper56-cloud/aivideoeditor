@@ -3,8 +3,10 @@ import { Icon } from '../components/Icon'
 import { markdownToHtml, splitSegments } from './markdown'
 import './chat.css'
 
-type ToolEvent = { id: string; name: string; input: Record<string, unknown>; status: 'running' | 'done'; summary?: string; sources?: { title: string; url: string }[] }
-type Msg = { id: string; role: 'user' | 'assistant'; content: string; images?: string[]; files?: string[]; thinking?: string; tools?: ToolEvent[]; error?: string; streaming?: boolean }
+type ToolEvent = { id: string; name: string; input: Record<string, unknown>; status: 'running' | 'done'; summary?: string; sources?: { title: string; url: string }[]; output?: string; code?: number }
+type WsFile = { path: string; bytes: number }
+type Skill = { id: string; name: string; text: string; on: boolean }
+type Msg = { id: string; role: 'user' | 'assistant'; content: string; images?: string[]; files?: string[]; thinking?: string; tools?: ToolEvent[]; error?: string; streaming?: boolean; notice?: string; wsFiles?: { workspace: string; files: WsFile[] } }
 type Chat = { id: string; title: string; messages: Msg[]; updated: number }
 type ArtifactRef = { msgId: string; index: number }
 
@@ -21,6 +23,13 @@ const SUGGESTIONS = [
   { icon: 'film', label: 'Video ideas', prompt: 'Give me 5 viral Reel ideas for a Suzuki dealership' },
 ] as const
 const PREVIEWABLE = new Set(['html', 'svg'])
+const STYLES = [
+  { id: 'normal', name: 'Normal', desc: 'Default responses' },
+  { id: 'concise', name: 'Concise', desc: 'Shorter, more direct' },
+  { id: 'explanatory', name: 'Explanatory', desc: 'Teaches step by step' },
+  { id: 'formal', name: 'Formal', desc: 'Clear and professional' },
+]
+const ls = (k: string, d: string) => { try { return localStorage.getItem(k) ?? d } catch { return d } }
 
 function loadChats(): Chat[] {
   try { return JSON.parse(localStorage.getItem(STORE) ?? '[]') } catch { return [] }
@@ -42,6 +51,14 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   const [model, setModel] = useState(() => localStorage.getItem('salmanai.model') ?? 'ultra')
   const [thinking, setThinking] = useState(() => localStorage.getItem('salmanai.thinking') === '1')
   const [webTools, setWebTools] = useState(() => localStorage.getItem('salmanai.web') !== '0')
+  const [agentMode, setAgentMode] = useState(() => ls('salmanai.agent', '0') === '1')
+  const [agentReady, setAgentReady] = useState<boolean | null>(null)
+  const [style, setStyle] = useState(() => ls('salmanai.style', 'normal'))
+  const [theme, setTheme] = useState(() => ls('salmanai.theme', 'dark'))
+  const [skills, setSkills] = useState<Skill[]>(() => { try { return JSON.parse(ls('salmanai.skills', '[]')) } catch { return [] } })
+  const [plusMenu, setPlusMenu] = useState(false)
+  const [skillsOpen, setSkillsOpen] = useState(false)
+  const [userMenu, setUserMenu] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900)
   const [modelMenu, setModelMenu] = useState(false)
   const [search, setSearch] = useState('')
@@ -66,6 +83,11 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   useEffect(() => { localStorage.setItem('salmanai.model', model) }, [model])
   useEffect(() => { localStorage.setItem('salmanai.thinking', thinking ? '1' : '0') }, [thinking])
   useEffect(() => { localStorage.setItem('salmanai.web', webTools ? '1' : '0') }, [webTools])
+  useEffect(() => { localStorage.setItem('salmanai.agent', agentMode ? '1' : '0') }, [agentMode])
+  useEffect(() => { localStorage.setItem('salmanai.style', style) }, [style])
+  useEffect(() => { localStorage.setItem('salmanai.theme', theme) }, [theme])
+  useEffect(() => { try { localStorage.setItem('salmanai.skills', JSON.stringify(skills)) } catch { /* full */ } }, [skills])
+  useEffect(() => { fetch('/api/chat-config').then((r) => r.ok ? r.json() : { agent: false }).then((j) => setAgentReady(Boolean(j.agent))).catch(() => setAgentReady(false)) }, [])
   useEffect(() => {
     const el = scrollRef.current
     if (el && stickRef.current) el.scrollTop = el.scrollHeight
@@ -90,7 +112,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
     try {
       const res = await fetch('/api/chat', {
         method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model, thinking, tools: webTools, messages: history.map((m) => ({ role: m.role, content: m.content, images: m.images })) }),
+        body: JSON.stringify({ model, thinking, tools: webTools, agent: agentMode, workspace: chatId, style, skills: skills.filter((k) => k.on).map((k) => ({ name: k.name, text: k.text })), messages: history.map((m) => ({ role: m.role, content: m.content, images: m.images })) }),
       })
       if (!res.ok || !res.body) {
         const j = await res.json().catch(() => ({}))
@@ -128,6 +150,8 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
             if (i >= 0) tools[i] = data; else tools.push(data)
             return { ...m, tools }
           })
+          else if (ev === 'notice') patchMsg(chatId, assistantId, (m) => ({ ...m, notice: data.text }))
+          else if (ev === 'files') patchMsg(chatId, assistantId, (m) => ({ ...m, wsFiles: data }))
           else if (ev === 'error') patchMsg(chatId, assistantId, (m) => ({ ...m, error: data.error }))
         }
       }
@@ -138,7 +162,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
       patchMsg(chatId, assistantId, (m) => ({ ...m, streaming: false }))
       abortRef.current = null
     }
-  }, [model, thinking, webTools, patchMsg])
+  }, [model, thinking, webTools, agentMode, style, skills, patchMsg])
 
   const submit = useCallback(async (override?: string) => {
     const text = (override ?? input).trim()
@@ -165,6 +189,25 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
     while (msgs.length && msgs[msgs.length - 1].role === 'assistant') msgs.pop()
     if (msgs.length) void run(active.id, msgs)
   }, [active, busy, run])
+
+  const editAndResend = useCallback((msgId: string, text: string) => {
+    if (!active || busy) return
+    const i = active.messages.findIndex((m) => m.id === msgId)
+    if (i < 0) return
+    const old = active.messages[i]
+    const files = old.content.match(/\n\n<file name="[^"]*">[\s\S]*?<\/file>/g)?.join('') ?? ''
+    void run(active.id, [...active.messages.slice(0, i), { ...old, id: uid(), content: text + files }])
+  }, [active, busy, run])
+
+  const importSkills = async (files: FileList) => {
+    const added: Skill[] = []
+    for (const f of Array.from(files)) {
+      const text = (await readAs(f, 'text')).slice(0, 20_000)
+      const name = text.match(/^name:\s*(.+)$/m)?.[1]?.trim() || f.name.replace(/\.(md|txt)$/i, '').replace(/^SKILL$/i, 'skill')
+      added.push({ id: uid(), name, text, on: true })
+    }
+    setSkills((s) => [...added, ...s])
+  }
 
   const addFiles = async (files: FileList | File[]) => {
     const list = await Promise.all(Array.from(files).map(async (f) => {
@@ -213,9 +256,20 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
       />
       <div className="sa-composer-bar">
         <div className="sa-composer-left">
-          <button className="sa-icon-btn" title="Add files or photos" onClick={() => fileRef.current?.click()}><Icon name="plus" size={18} /></button>
+          <div className="sa-pop-wrap">
+            <button className="sa-icon-btn" title="Add files, styles and skills" onClick={() => setPlusMenu(!plusMenu)}><Icon name="plus" size={18} /></button>
+            {plusMenu && (
+              <div className="sa-pop up" onMouseLeave={() => setPlusMenu(false)}>
+                <button onClick={() => { setPlusMenu(false); fileRef.current?.click() }}><Icon name="upload" size={15} />Add files or photos</button>
+                <button onClick={() => { setPlusMenu(false); setSkillsOpen(true) }}><Icon name="layers" size={15} />Skills <small>{skills.filter((k) => k.on).length} on</small></button>
+                <div className="sa-pop-label">Response style</div>
+                {STYLES.map((st) => <button key={st.id} onClick={() => { setStyle(st.id); setPlusMenu(false) }}><span className="sa-pop-text"><b>{st.name}</b><small>{st.desc}</small></span>{style === st.id && <Icon name="check" size={14} />}</button>)}
+              </div>
+            )}
+          </div>
           <input ref={fileRef} type="file" multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
           <button className={`sa-toggle ${thinking ? 'on' : ''}`} title="Extended thinking" onClick={() => setThinking(!thinking)}><Icon name="sparkles" size={15} /><span>Think</span></button>
+          <button className={`sa-toggle ${agentMode ? 'on' : ''}`} title={agentReady === false ? 'Agent runner is not connected yet (AGENT_RUNNER_URL)' : 'Agent mode: runs code, creates files'} onClick={() => setAgentMode(!agentMode)}><Icon name="zap" size={15} /><span>Agent</span></button>
           <button className={`sa-toggle ${webTools ? 'on' : ''}`} title="Web search" onClick={() => setWebTools(!webTools)}><Icon name="zoomIn" size={15} /><span>Search</span></button>
         </div>
         <div className="sa-composer-right">
@@ -231,6 +285,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
               </div>
             )}
           </div>
+          {style !== 'normal' && <span className="sa-style-tag" onClick={() => setStyle('normal')} title="Click to reset">{STYLES.find((x) => x.id === style)?.name} ×</span>}
           {busy
             ? <button className="sa-send stop" title="Stop" onClick={() => abortRef.current?.abort()}><span className="sa-stop-sq" /></button>
             : <button className="sa-send" title="Send" disabled={!input.trim() && !pending.length} onClick={() => void submit()}><Icon name="arrowUp" size={17} /></button>}
@@ -240,7 +295,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   )
 
   return (
-    <div className={`sa-app ${sidebarOpen ? 'sb-open' : 'sb-closed'} ${artifactCode ? 'with-artifact' : ''}`}>
+    <div data-theme={theme} className={`sa-app ${sidebarOpen ? 'sb-open' : 'sb-closed'} ${artifactCode ? 'with-artifact' : ''}`}>
       <aside className="sa-sidebar">
         <div className="sa-sb-top">
           <button className="sa-icon-btn" title="Toggle sidebar" onClick={() => setSidebarOpen(!sidebarOpen)}><Icon name="rows" size={18} /></button>
@@ -264,7 +319,17 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
           ))}
           {!filtered.length && <div className="sa-recents-empty">No chats yet</div>}
         </div>
-        <div className="sa-user"><span className="sa-avatar">S</span><div><b>Salman</b><small>Nemotron on NVIDIA</small></div></div>
+        <div className="sa-pop-wrap">
+          {userMenu && (
+            <div className="sa-pop user" onMouseLeave={() => setUserMenu(false)}>
+              <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon name={theme === 'dark' ? 'eye' : 'eyeOff'} size={15} />{theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
+              <button onClick={() => { setUserMenu(false); setSkillsOpen(true) }}><Icon name="layers" size={15} />Skills</button>
+              <button onClick={() => onNavigate('#/home')}><Icon name="sparkles" size={15} />About SalmanAI</button>
+              <button onClick={() => { if (confirm('Delete all chats?')) { setChats([]); newChat() } }}><Icon name="trash" size={15} />Delete all chats</button>
+            </div>
+          )}
+          <button className="sa-user" onClick={() => setUserMenu(!userMenu)}><span className="sa-avatar">S</span><div><b>Salman</b><small>{agentReady ? 'Agent connected' : 'Nemotron on NVIDIA'}</small></div><Icon name="chevronDown" size={14} /></button>
+        </div>
       </aside>
       {sidebarOpen && <div className="sa-scrim" onClick={() => setSidebarOpen(false)} />}
 
@@ -288,7 +353,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
             <div className="sa-scroll" ref={scrollRef} onScroll={(e) => { const el = e.currentTarget; stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
               <div className="sa-thread">
                 {active.messages.map((m, i) => m.role === 'user'
-                  ? <UserBubble key={m.id} m={m} />
+                  ? <UserBubble key={m.id} m={m} canEdit={!busy} onEdit={(t) => editAndResend(m.id, t)} />
                   : <AssistantMsg key={m.id} m={m} last={i === active.messages.length - 1} onRetry={retry}
                       onOpen={(index) => { setArtifact({ msgId: m.id, index }); setArtifactTab('preview') }} />)}
               </div>
@@ -319,6 +384,25 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
             : <pre className="sa-art-code"><code>{artifactCode.code}</code></pre>}
         </section>
       )}
+      {skillsOpen && (
+        <div className="sa-modal-bg" onClick={() => setSkillsOpen(false)}>
+          <div className="sa-modal" onClick={(e) => e.stopPropagation()}>
+            <header><h3>Skills</h3><button className="sa-icon-btn" onClick={() => setSkillsOpen(false)}><Icon name="x" size={16} /></button></header>
+            <p className="sa-modal-sub">Skills are instruction files (like <code>SKILL.md</code>) that teach SalmanAI how to do a task your way. Turned-on skills are used in every chat.</p>
+            <label className="sa-skill-upload"><Icon name="cloudUpload" size={18} />Upload .md skill files<input type="file" accept=".md,.txt,text/markdown,text/plain" multiple hidden onChange={(e) => { if (e.target.files) void importSkills(e.target.files); e.target.value = '' }} /></label>
+            <div className="sa-skill-list">
+              {skills.map((k) => (
+                <div key={k.id} className="sa-skill">
+                  <div><b>{k.name}</b><small>{k.text.replace(/^---[\s\S]*?---/, '').trim().slice(0, 110)}</small></div>
+                  <button className={`sa-switch ${k.on ? 'on' : ''}`} onClick={() => setSkills((s) => s.map((x) => x.id === k.id ? { ...x, on: !x.on } : x))} aria-label="Toggle"><i /></button>
+                  <button className="sa-icon-btn" title="Delete" onClick={() => setSkills((s) => s.filter((x) => x.id !== k.id))}><Icon name="trash" size={14} /></button>
+                </div>
+              ))}
+              {!skills.length && <div className="sa-recents-empty">No skills yet. Upload one to get started.</div>}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -332,8 +416,18 @@ function CopyBtn({ text, label }: { text: string; label?: string }) {
   )
 }
 
-function UserBubble({ m }: { m: Msg }) {
+function UserBubble({ m, canEdit, onEdit }: { m: Msg; canEdit: boolean; onEdit: (text: string) => void }) {
   const shown = m.content.replace(/\n\n<file name="[^"]*">[\s\S]*?<\/file>/g, '')
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(shown)
+  if (editing) return (
+    <div className="sa-user-row">
+      <div className="sa-edit">
+        <textarea value={draft} autoFocus onChange={(e) => setDraft(e.target.value)} rows={Math.min(10, draft.split('\n').length + 1)} />
+        <div><button className="sa-btn-ghost" onClick={() => setEditing(false)}>Cancel</button><button className="sa-btn" disabled={!draft.trim()} onClick={() => { setEditing(false); onEdit(draft.trim()) }}>Save &amp; send</button></div>
+      </div>
+    </div>
+  )
   return (
     <div className="sa-user-row">
       {(m.images?.length || m.files?.length) ? (
@@ -343,6 +437,10 @@ function UserBubble({ m }: { m: Msg }) {
         </div>
       ) : null}
       {shown && <div className="sa-user-bubble">{shown}</div>}
+      <div className="sa-user-actions">
+        <CopyBtn text={shown} />
+        {canEdit && <button className="sa-icon-btn" title="Edit" onClick={() => { setDraft(shown); setEditing(true) }}><Icon name="type" size={14} /></button>}
+      </div>
     </div>
   )
 }
@@ -364,7 +462,11 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
             {showThink && <div className="sa-think-text">{m.thinking}</div>}
           </div>
         )}
-        {m.tools?.map((t) => (
+        {m.notice && <div className="sa-notice"><Icon name="alert" size={14} />{m.notice}</div>}
+        {m.tools?.filter((t) => ['bash', 'write_file', 'read_file', 'list_files'].includes(t.name)).length ? (
+          <div className="sa-steps">{m.tools.filter((t) => ['bash', 'write_file', 'read_file', 'list_files'].includes(t.name)).map((t) => <AgentStep key={t.id} t={t} />)}</div>
+        ) : null}
+        {m.tools?.filter((t) => !['bash', 'write_file', 'read_file', 'list_files'].includes(t.name)).map((t) => (
           <div key={t.id} className="sa-tool">
             {t.status === 'running' ? <Icon name="loader" size={13} spin /> : <Icon name={t.name === 'web_search' ? 'zoomIn' : 'eye'} size={13} />}
             <span>{t.name === 'web_search' ? `Searched the web: ${String(t.input.query ?? '')}` : `Read ${String(t.input.url ?? '')}`}</span>
@@ -396,6 +498,16 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
           })}
           {m.streaming && m.content && <span className="sa-caret" />}
         </div>
+        {m.wsFiles && m.wsFiles.files.length > 0 && (
+          <div className="sa-wsfiles">
+            <div className="sa-wsfiles-head"><Icon name="folder" size={14} />Files in workspace</div>
+            {m.wsFiles.files.slice(0, 40).map((f) => (
+              <a key={f.path} href={`/api/chat-file?ws=${encodeURIComponent(m.wsFiles!.workspace)}&path=${encodeURIComponent(f.path)}`} className="sa-wsfile">
+                <span className="sa-file-ext">{(f.path.split('.').pop() ?? 'file').slice(0, 4).toUpperCase()}</span><span>{f.path}</span><small>{fmtBytes(f.bytes)}</small><Icon name="download" size={13} />
+              </a>
+            ))}
+          </div>
+        )}
         {m.error && <div className="sa-error"><Icon name="alert" size={14} />{m.error}</div>}
         {!m.streaming && (m.content || m.error) && (
           <div className="sa-actions">
@@ -412,4 +524,25 @@ function hostOf(url: string) { try { return new URL(url).hostname.replace(/^www\
 function titleOf(code: string, lang: string) {
   const t = code.match(/<title[^>]*>([^<]{1,60})/i)?.[1]?.trim()
   return t || (lang === 'svg' ? 'SVG graphic' : 'Web page')
+}
+
+function fmtBytes(n: number) { return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB` }
+
+function AgentStep({ t }: { t: ToolEvent }) {
+  const [open, setOpen] = useState(false)
+  const running = t.status === 'running'
+  const failed = t.name === 'bash' && typeof t.code === 'number' && t.code !== 0
+  const label = t.name === 'bash' ? String(t.input.command ?? '') : t.name === 'write_file' ? `Write ${String(t.input.path ?? '')}` : t.name === 'read_file' ? `Read ${String(t.input.path ?? '')}` : 'List files'
+  const body = t.name === 'write_file' ? String(t.input.content ?? '') : t.output ?? ''
+  return (
+    <div className={`sa-step ${failed ? 'fail' : ''}`}>
+      <button className="sa-step-head" onClick={() => setOpen(!open)}>
+        <span className="sa-step-dot">{running ? <Icon name="loader" size={12} spin /> : failed ? <Icon name="x" size={11} /> : <Icon name="check" size={11} />}</span>
+        <span className="sa-step-kind">{t.name === 'bash' ? 'Bash' : t.name === 'write_file' ? 'Create' : t.name === 'read_file' ? 'Read' : 'List'}</span>
+        <code>{label.length > 140 ? label.slice(0, 140) + '…' : label}</code>
+        {!running && body && <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />}
+      </button>
+      {open && body && <pre className="sa-step-out">{body}</pre>}
+    </div>
+  )
 }

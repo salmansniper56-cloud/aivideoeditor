@@ -89,6 +89,28 @@ createServer(async (req, res) => {
       return sendFile(res, source, path.basename(relative))
     } catch (error) { return send(res, 404, { error: error.message }) }
   }
+  // One tool step for the chat agent: POST /workspaces/:id/exec {tool, args}
+  const execMatch = url.pathname.match(/^\/workspaces\/([^/]+)\/exec$/)
+  if (req.method === 'POST' && execMatch) {
+    try {
+      const workspace = taskDirectory(decodeURIComponent(execMatch[1]))
+      await mkdir(workspace, { recursive: true })
+      const { tool, args = {} } = await body(req, 5_000_000)
+      if (tool === 'bash') {
+        if (!String(args.command || '').trim()) throw new Error('Command is empty.')
+        return send(res, 200, await command(workspace, String(args.command).slice(0, 8_000)))
+      }
+      if (tool === 'write_file') {
+        const destination = inside(workspace, args.path)
+        await mkdir(path.dirname(destination), { recursive: true })
+        await writeFile(destination, String(args.content ?? ''))
+        return send(res, 200, { code: 0, output: `Wrote ${args.path} (${Buffer.byteLength(String(args.content ?? ''))} bytes)` })
+      }
+      if (tool === 'read_file') return send(res, 200, { code: 0, output: (await readFile(inside(workspace, args.path), 'utf8')).slice(0, 80_000) })
+      if (tool === 'list_files') return send(res, 200, { code: 0, files: await artifacts(workspace) })
+      return send(res, 400, { error: `Unknown tool ${tool}` })
+    } catch (error) { return send(res, 200, { code: 1, output: `Tool error: ${error.message}` }) }
+  }
   if (req.method !== 'POST' || url.pathname !== '/tasks') return send(res, 404, { error: 'Not found.' })
   try { const task = await body(req); if (!isRecord(task) || typeof task.id !== 'string' || typeof task.prompt !== 'string' || !task.prompt.trim()) return send(res, 400, { error: 'Task id and prompt are required.' }); return send(res, 200, await execute({ id: task.id, prompt: task.prompt.trim().slice(0, 16_000) })) } catch (error) { return send(res, 500, { error: error.message }) }
 }).listen(port, '0.0.0.0', () => console.log(`Agent runner listening on ${port}`))
