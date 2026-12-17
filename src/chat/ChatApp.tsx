@@ -96,6 +96,15 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   useEffect(() => { localStorage.setItem('salmanai.thinking', thinking ? '1' : '0') }, [thinking])
   useEffect(() => { localStorage.setItem('salmanai.web', webTools ? '1' : '0') }, [webTools])
   useEffect(() => { localStorage.setItem('salmanai.agent', agentMode ? '1' : '0') }, [agentMode])
+  // Close any open popover on outside click or Escape, like Claude's menus.
+  useEffect(() => {
+    const closeAll = () => { setPlusMenu(false); setModelMenu(false); setUserMenu(false); setChatMenu(false) }
+    const onDown = (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.sa-pop-wrap, .sa-model')) closeAll() }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeAll() }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
+  }, [])
   useEffect(() => { localStorage.setItem('salmanai.style', style) }, [style])
   useEffect(() => { localStorage.setItem('salmanai.theme', theme) }, [theme])
   useEffect(() => { try { localStorage.setItem('salmanai.skills', JSON.stringify(skills)) } catch { /* full */ } }, [skills])
@@ -194,7 +203,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
     } else {
       history = [...active.messages, msg]
     }
-    setInput(''); setPending([])
+    setInput(''); setPending([]); setPlusMenu(false); setModelMenu(false)
     await run(chatId!, history)
   }, [input, pending, busy, activeId, active, run])
 
