@@ -1,6 +1,9 @@
 // SalmanAI chat: streaming, Claude-style assistant on NVIDIA Nemotron with web tools.
 import { readPage, webSearch } from './learning/web.mjs'
 import { BUILTIN_SKILLS } from './skills-index.mjs'
+import { convertFor, detectFileIntent, suggestName } from './file-intent.mjs'
+
+const OFFICE_SKILLS = new Set(['docx', 'pdf', 'pptx', 'xlsx'])
 
 export const builtinSkillList = () => BUILTIN_SKILLS.map((k) => ({ name: k.name, description: k.description }))
 
@@ -55,7 +58,7 @@ function systemPrompt({ agent, skills = [], style = 'normal' } = {}) {
   const extra = [
     STYLES[style] ?? '',
     agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace; the user can download every file you create. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
-    `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Agent mode is OFF: you cannot run the skill scripts, so apply the skill guidance and deliver files with the file:NAME.EXT blocks described above.'}\n${BUILTIN_SKILLS.map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
+    `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Agent mode is OFF: you cannot run the skill scripts, so apply the skill guidance and deliver files with the file:NAME.EXT blocks described above.'}\n${BUILTIN_SKILLS.filter((k) => agent || !OFFICE_SKILLS.has(k.name)).map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
     skills.length ? `The user installed these skills. Follow a skill's instructions whenever the task matches it:\n${skills.map((k) => `## Skill: ${k.name}\n${k.text}`).join('\n\n')}` : '',
   ].filter(Boolean).join('\n\n')
   return basePrompt() + (extra ? `\n\n${extra}` : '')
@@ -89,6 +92,7 @@ async function runTool(name, args, signal, workspace) {
       return { summary: name === 'bash' ? `exit ${r.code}` : name === 'write_file' ? 'saved' : 'done', content: name === 'bash' ? `exit code ${r.code}\n${text}` : text, output: text.slice(-6000), code: r.code }
     }
     if (name === 'load_skill') {
+      if (!workspace && OFFICE_SKILLS.has(String(args.name))) return { summary: String(args.name), content: `In this chat, ${args.name} files are created by the app from a file:NAME.${args.name} block. Do NOT write code and do NOT tell the user to use another website. Write the complete content in that block as described in your instructions.` }
       const skill = BUILTIN_SKILLS.find((k) => k.name === String(args.name ?? ''))
       if (!skill) return { summary: 'not found', content: `No skill named ${args.name}. Available: ${BUILTIN_SKILLS.map((k) => k.name).join(', ')}` }
       return { summary: skill.name, content: `${skill.body}\n\nFiles in this skill (at /runner/skills/${skill.name}/ in agent mode): ${skill.files.join(', ') || 'none'}` }
@@ -193,7 +197,11 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
   const tools = [SKILL_TOOL, ...(body.tools !== false ? TOOLS : []), ...(agent ? AGENT_TOOLS : [])]
   const useTools = !hasImages && tools.length > 0
   const skills = (Array.isArray(body.skills) ? body.skills : []).filter((k) => typeof k?.name === 'string' && typeof k?.text === 'string').slice(0, 12).map((k) => ({ name: k.name.slice(0, 60), text: k.text.slice(0, 6000) }))
+  const lastUser = String([...messages].reverse().find((m) => m.role === 'user')?.content ?? '').replace(/\n\n<file name="[^"]*">[\s\S]*?<\/file>/g, '')
+  const intent = agent ? { exts: [], zip: false } : detectFileIntent(lastUser)
+  const fileName = suggestName(lastUser, '')
   const convo = [{ role: 'system', content: systemPrompt({ agent, skills, style: body.style }) }, ...toApiMessages(messages)]
+  if (intent.exts.length || intent.zip) convo.push({ role: 'system', content: `The user wants ${intent.exts.length ? intent.exts.map((e) => `a .${e} file`).join(' and ') : 'several files (they will download them together as a ZIP)'}. Your answer MUST deliver ${intent.exts.length > 1 || intent.zip ? 'each file in its own' : 'it in a'} fenced block with info string file:${fileName}.EXT (e.g. \`\`\`file:${fileName}.${intent.exts[0] ?? 'md'}) containing the COMPLETE content in the format from your FILES rules. One short sentence before the block(s). Do not write code to generate it and do not send the user to another website.` })
   send(response, 'meta', { model, agent, agentAvailable: agentAvailable(), workspace })
   if (body.agent && !agentAvailable()) send(response, 'notice', { text: 'Agent mode needs the agent runner (AGENT_RUNNER_URL + AGENT_RUNNER_TOKEN). Answering without workspace tools.' })
 
@@ -202,10 +210,11 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
     const maxToolRounds = agent ? MAX_STEPS : 6
     let toolRounds = 0
     let haveSource = false
+    let finalText = ''
     for (let step = 0; step < MAX_STEPS; step++) {
       // Stop tool use after a few rounds (or when half the time budget is gone) and force a final answer.
       const finalOnly = !agent && (toolRounds >= maxToolRounds || haveSource || (deadlineMs && Date.now() - started > deadlineMs * 0.45))
-      if (finalOnly && toolRounds > 0) convo.push({ role: 'user', content: haveSource ? 'You now have a reliable source. Stop searching and give your complete final answer now, citing the source URL(s) you used.' : 'Stop using tools now. Using what you already have, give your complete final answer.' })
+      if (finalOnly && toolRounds > 0) convo.push({ role: 'user', content: (haveSource ? 'You now have a reliable source. Stop searching and give your complete final answer now, citing the source URL(s) you used.' : 'Stop using tools now. Using what you already have, give your complete final answer.') + (intent.exts.length ? ` Remember: deliver the ${intent.exts.map((e) => '.' + e).join(' and ')} file(s) inside file:${fileName}.EXT block(s).` : '') })
       const req = { model, messages: convo, temperature: 0.6, top_p: 0.95, max_tokens: 8192, chat_template_kwargs: { enable_thinking: Boolean(body.thinking) } }
       const attempt = async (r) => {
         try {
@@ -226,6 +235,7 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         send(response, 'notice', { text: 'Nemotron Ultra is busy right now, so Nemotron Lightning answered instead.' })
         result = await attempt({ ...req, model })
       }
+      finalText = result.text
       if (!result.toolCalls.length || finalOnly) break
       toolRounds++
       convo.push({ role: 'assistant', content: result.text || '', tool_calls: result.toolCalls.map((c, i) => ({ id: c.id || `call_${step}_${i}`, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) })
@@ -240,6 +250,15 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         // Enough evidence: a page was read, or the search returned a trusted source with a useful snippet.
         if (call.name === 'read_url' && out.summary !== 'could not read page') haveSource = true
         if (call.name === 'web_search' && (out.sources ?? []).some((src) => TRUSTED.test(hostOf(src.url)))) haveSource = true
+      }
+    }
+    // Guarantee: if the user asked for a file type and the model did not output that block, build it from the answer.
+    if (intent.exts.length && finalText.trim()) {
+      const body = finalText.replace(/```[^\n]*\n[\s\S]*?\n```/g, '').trim()
+      const name = suggestName(lastUser, body)
+      for (const ext of intent.exts) {
+        if (new RegExp('```file[:=][^\\n]*\\.' + ext + '\\s*\\n', 'i').test(finalText) || !body) continue
+        send(response, 'text', { text: `\n\n\`\`\`file:${name}.${ext}\n${convertFor(ext, body, name)}\n\`\`\`\n` })
       }
     }
     if (workspace) {

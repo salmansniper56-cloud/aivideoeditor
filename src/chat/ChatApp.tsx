@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { markdownToHtml, splitSegments } from './markdown'
-import { downloadFile, fileNameOf, kindOf, KIND_LABEL, parseSheets, parseSlides, type FileKind } from './files'
+import { downloadFile, downloadZip, fileNameOf, kindOf, KIND_LABEL, parseSheets, parseSlides, type FileKind } from './files'
 import './chat.css'
 
 type ToolEvent = { id: string; name: string; input: Record<string, unknown>; status: 'running' | 'done'; summary?: string; sources?: { title: string; url: string }[]; output?: string; code?: number }
@@ -583,6 +583,10 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
           })}
           {m.streaming && m.content && <span className="sa-caret" />}
         </div>
+        {!m.streaming && (() => {
+          const files = segments.flatMap((s) => s.kind === 'code' && s.closed && fileNameOf(s.lang) ? [{ name: fileNameOf(s.lang)!, content: s.code }] : [])
+          return files.length > 1 ? <ZipButton files={files} /> : null
+        })()}
         {m.wsFiles && m.wsFiles.files.length > 0 && (
           <div className="sa-wsfiles">
             <div className="sa-wsfiles-head"><Icon name="folder" size={14} />Files in workspace</div>
@@ -708,5 +712,15 @@ function ArtifactPanel({ code, lang, closed, tab, setTab, onClose }: { code: str
       </header>
       {tab === 'preview' ? preview : <pre className="sa-art-code"><code>{code}</code></pre>}
     </section>
+  )
+}
+
+function ZipButton({ files }: { files: { name: string; content: string }[] }) {
+  const [busy, setBusy] = useState(false)
+  const zipName = (files[0].name.replace(/\.[^.]+$/, '') || 'SalmanAI_Files') + '.zip'
+  return (
+    <button className="sa-zip-btn" disabled={busy} onClick={async () => { setBusy(true); try { await downloadZip(zipName, files) } finally { setBusy(false) } }}>
+      {busy ? <Icon name="loader" size={15} spin /> : <Icon name="download" size={15} />}Download all {files.length} files (.zip)
+    </button>
   )
 }

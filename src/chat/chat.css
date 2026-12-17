@@ -415,3 +415,6 @@
   .sa-recent button { opacity: 1; }
   .sa-info { display: none; }
 }
+
+.sa-zip-btn { display: inline-flex; align-items: center; gap: 8px; margin: 2px 0 10px; height: 38px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--accent); color: #fff !important; font-size: 14px !important; font-weight: 600; }
+.sa-zip-btn:hover:not(:disabled) { background: #7c3aed; }

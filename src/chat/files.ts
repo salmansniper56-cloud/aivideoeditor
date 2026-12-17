@@ -231,8 +231,12 @@ async function buildXlsx(src: string, name: string): Promise<Blob> {
 
 const MIME: Record<string, string> = { html: 'text/html', htm: 'text/html', svg: 'image/svg+xml', json: 'application/json', md: 'text/markdown', txt: 'text/plain', csv: 'text/csv', js: 'text/javascript', ts: 'text/plain', py: 'text/x-python', css: 'text/css' }
 
+// PDF/PowerPoint fonts have no emoji glyphs (they print as boxes), so drop them there.
+const noEmoji = (t: string) => t.replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\uFE0F\u200D]/gu, '').replace(/[ \t]{2,}/g, ' ')
+
 export async function buildFile(name: string, content: string): Promise<Blob> {
   const kind = kindOf(name)
+  if (kind === 'pdf' || kind === 'pptx') content = noEmoji(content)
   const base = name.replace(/\.[^.]+$/, '')
   if (kind === 'docx') return buildDocx(content, base)
   if (kind === 'pdf') return buildPdf(content, base)
@@ -246,5 +250,19 @@ export async function downloadFile(name: string, content: string) {
   const blob = await buildFile(name, content)
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
+export async function downloadZip(zipName: string, files: { name: string; content: string }[]) {
+  const { zipSync } = await import('fflate')
+  const entries: Record<string, Uint8Array> = {}
+  for (const f of files) {
+    let n = f.name; let k = 2
+    while (entries[n]) n = f.name.replace(/(\.[^.]+)?$/, `_${k++}$1`)
+    entries[n] = new Uint8Array(await (await buildFile(f.name, f.content)).arrayBuffer())
+  }
+  const blob = new Blob([zipSync(entries, { level: 6 })], { type: 'application/zip' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a'); a.href = url; a.download = zipName.endsWith('.zip') ? zipName : `${zipName}.zip`; document.body.appendChild(a); a.click(); a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 4000)
 }
