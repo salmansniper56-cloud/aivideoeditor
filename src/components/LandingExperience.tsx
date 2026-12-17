@@ -52,7 +52,7 @@ export function LandingExperience({ onStart, onExplore }: LandingExperienceProps
       <nav className="fc-landing-nav">
         <div className="fc-landing-logo">
           <Icon name="scissors" size={18} />
-          <span>FrameCut<b>AI</b></span>
+          <span>Salman<b>AI</b></span>
         </div>
         <div className="fc-landing-nav-links">
           <a href="#" className="active">Home</a>

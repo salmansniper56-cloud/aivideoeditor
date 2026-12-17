@@ -48,8 +48,8 @@ export default function AgentStudio({ onExit }: { onExit: () => void }) {
   return (
     <main className="agent-studio">
       <header className="agent-topbar">
-        <button className="agent-back" onClick={onExit}><Icon name="arrowLeft" size={15} /> FrameCut</button>
-        <div className="agent-brand"><Icon name="sparkles" size={18} /> <strong>FrameCut Agent</strong><span>Nemotron powered</span></div>
+        <button className="agent-back" onClick={onExit}><Icon name="arrowLeft" size={15} /> SalmanAI</button>
+        <div className="agent-brand"><Icon name="sparkles" size={18} /> <strong>SalmanAI Agent</strong><span>Nemotron powered</span></div>
         <span className="agent-status"><i /> Cloud workspace</span>
       </header>
 

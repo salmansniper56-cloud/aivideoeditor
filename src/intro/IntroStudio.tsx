@@ -194,7 +194,7 @@ export default function IntroStudio({ onExit }: { onExit: () => void }) {
     <div className="intro">
       <div className="intro-header">
         <button className="intro-back" onClick={onExit}>
-          <Icon name="arrowLeft" size={15} /> FrameCut
+          <Icon name="arrowLeft" size={15} /> SalmanAI
         </button>
         <span className="intro-title">Company Intro Agent</span>
         {busy && <span className="intro-busy"><Icon name="loader" size={13} spin /> Working</span>}
