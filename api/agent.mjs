@@ -25,7 +25,7 @@ function allowedOrigins() {
     .filter(Boolean)
 }
 
-function missingSettings() {
+export function missingSettings() {
   const missing = []
   if (!process.env.NVIDIA_API_KEY?.trim()) missing.push('NVIDIA_API_KEY')
   if (!allowedOrigins().some((allowed) => {
@@ -41,7 +41,7 @@ function missingSettings() {
   return missing
 }
 
-function isAllowedOrigin(value) {
+export function isAllowedOrigin(value) {
   if (typeof value !== 'string') return false
   try {
     const origin = new URL(value).origin
@@ -84,7 +84,7 @@ function getRateLimiters() {
   return rateLimiters
 }
 
-async function checkRateLimit(request) {
+export async function checkRateLimit(request) {
   const forwarded = request.headers['x-forwarded-for']
   const ip = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim()
   if (!ip) throw new Error('Client IP is unavailable for rate limiting.')
@@ -109,7 +109,7 @@ async function checkRateLimit(request) {
   return null
 }
 
-function readBody(request) {
+export function readBody(request) {
   const raw = request.body
   if (typeof raw === 'string') return JSON.parse(raw)
   if (Buffer.isBuffer(raw)) return JSON.parse(raw.toString('utf8'))
