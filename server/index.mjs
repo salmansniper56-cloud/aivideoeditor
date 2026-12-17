@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { cleanupOldProjects, handleAutoEdit } from './autoedit/projects.mjs'
 import { agentSystemPrompt, readAgentReply, validateIntent } from './editor-agent-core.mjs'
 import { handleLearning } from './learning/routes.mjs'
-import { agentAvailable, downloadWorkspaceFile, handleChat } from './chat.mjs'
+import { agentAvailable, builtinSkillList, downloadWorkspaceFile, handleChat } from './chat.mjs'
 
 const port = Number(process.env.NVIDIA_API_PORT || 3001)
 const model = process.env.NVIDIA_MODEL_ID || 'nvidia/nemotron-3-ultra-550b-a55b'
@@ -246,7 +246,7 @@ const server = createServer(async (request, response) => {
   if (url.pathname === '/api/platform/plan' && await handlePlatformPlan(request, response)) return
   if (url.pathname === '/api/platform/tasks' && await handlePlatformTask(request, response)) return
   if (await handlePlatformArtifact(request, response, url)) return
-  if (url.pathname === '/api/chat-config' && request.method === 'GET') { sendJson(response, 200, { agent: agentAvailable() }); return }
+  if (url.pathname === '/api/chat-config' && request.method === 'GET') { sendJson(response, 200, { agent: agentAvailable(), skills: builtinSkillList() }); return }
   if (url.pathname === '/api/chat-file' && request.method === 'GET') {
     try {
       const upstream = await downloadWorkspaceFile(url.searchParams.get('ws') ?? '', url.searchParams.get('path') ?? '')

@@ -1,6 +1,8 @@
 services:
   agent-runner:
-    build: ./services/agent-runner
+    build:
+      context: .
+      dockerfile: services/agent-runner/Dockerfile
     environment:
       NVIDIA_API_KEY: ${NVIDIA_API_KEY}
       NVIDIA_MODEL_ID: ${NVIDIA_MODEL_ID:-nvidia/nemotron-3-ultra-550b-a55b}

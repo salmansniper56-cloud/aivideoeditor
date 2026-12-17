@@ -8,3 +8,4 @@ dist/
 .framecut-learning/
 logs/
 *.log
+Claude outputs/

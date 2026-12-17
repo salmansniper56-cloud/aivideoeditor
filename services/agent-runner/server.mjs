@@ -43,7 +43,7 @@ async function execute(task) {
   const stateDir = path.join(workspace, '.framecut-agent')
   const eventFile = path.join(stateDir, 'events.ndjson')
   await mkdir(stateDir, { recursive: true })
-  const skillContext = (await skills()).map((skill) => `## ${skill.name}\n${skill.text}`).join('\n\n')
+  const skillContext = (await skills()).map((skill) => `- ${skill.name}: ${(skill.text.replace(/\r/g, '').match(/^description:\s*(.*)$/m)?.[1] ?? '').slice(0, 300)} (read ${path.join(skillsRoot, skill.name, 'SKILL.md')} before using it)`).join('\n')
   const prior = await readFile(eventFile, 'utf8').catch(() => '')
   const messages = [{ role: 'system', content: `${instructions}\n\nAvailable reusable skills:\n${skillContext}` }, { role: 'user', content: `Task: ${task.prompt}\nWorkspace: ${workspace}\nPrior task activity (if any):\n${prior.slice(-12_000)}\nStart by inspecting the workspace.` }]
   const events = []

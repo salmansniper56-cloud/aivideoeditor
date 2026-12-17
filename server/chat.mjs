@@ -1,5 +1,8 @@
 // SalmanAI chat: streaming, Claude-style assistant on NVIDIA Nemotron with web tools.
 import { readPage, webSearch } from './learning/web.mjs'
+import { BUILTIN_SKILLS } from './skills-index.mjs'
+
+export const builtinSkillList = () => BUILTIN_SKILLS.map((k) => ({ name: k.name, description: k.description }))
 
 const BASE = process.env.NIM_BASE_URL?.replace(/\/$/, '') || 'https://integrate.api.nvidia.com/v1'
 const MODELS = {
@@ -31,6 +34,8 @@ export async function downloadWorkspaceFile(workspace, filePath) {
   return fetch(`${runnerUrl()}/tasks/${encodeURIComponent(workspace)}/files/${filePath.split('/').map(encodeURIComponent).join('/')}`, { headers: { 'x-agent-runner-token': runnerToken() } })
 }
 
+const SKILL_TOOL = { type: 'function', function: { name: 'load_skill', description: 'Load the full instructions of one of the available skills. Always call this before doing a task that matches a skill, then follow its instructions.', parameters: { type: 'object', properties: { name: { type: 'string', enum: BUILTIN_SKILLS.map((k) => k.name) } }, required: ['name'] } } }
+
 const TOOLS = [
   { type: 'function', function: { name: 'web_search', description: 'Search the web for current information. Use for news, prices, recent facts, or anything you are unsure of.', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
   { type: 'function', function: { name: 'read_url', description: 'Fetch a public web page and return its readable text.', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
@@ -47,6 +52,7 @@ function systemPrompt({ agent, skills = [], style = 'normal' } = {}) {
   const extra = [
     STYLES[style] ?? '',
     agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace; the user can download every file you create. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
+    `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Without agent mode you cannot run their scripts; apply their guidance and write the code or content directly.'}\n${BUILTIN_SKILLS.map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
     skills.length ? `The user installed these skills. Follow a skill's instructions whenever the task matches it:\n${skills.map((k) => `## Skill: ${k.name}\n${k.text}`).join('\n\n')}` : '',
   ].filter(Boolean).join('\n\n')
   return basePrompt() + (extra ? `\n\n${extra}` : '')
@@ -71,6 +77,11 @@ async function runTool(name, args, signal, workspace) {
       const r = await runnerExec(workspace, name, args, signal)
       const text = r.files ? r.files.map((f) => `${f.path} (${f.bytes} bytes)`).join('\n') || '(empty workspace)' : String(r.output ?? '')
       return { summary: name === 'bash' ? `exit ${r.code}` : name === 'write_file' ? 'saved' : 'done', content: name === 'bash' ? `exit code ${r.code}\n${text}` : text, output: text.slice(-6000), code: r.code }
+    }
+    if (name === 'load_skill') {
+      const skill = BUILTIN_SKILLS.find((k) => k.name === String(args.name ?? ''))
+      if (!skill) return { summary: 'not found', content: `No skill named ${args.name}. Available: ${BUILTIN_SKILLS.map((k) => k.name).join(', ')}` }
+      return { summary: skill.name, content: `${skill.body}\n\nFiles in this skill (at /runner/skills/${skill.name}/ in agent mode): ${skill.files.join(', ') || 'none'}` }
     }
     if (name === 'web_search') {
       const results = await webSearch(String(args.query ?? ''), { count: 6, signal })
@@ -169,7 +180,7 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
   const deadline = deadlineMs ? setTimeout(() => { send(response, 'error', { error: 'This answer took longer than the server time limit. Try Nemotron Lightning, turn off Think, or ask for a shorter answer.' }); controller.abort() }, deadlineMs) : null
   const agent = Boolean(body.agent) && agentAvailable() && !hasImages
   const workspace = agent ? `chat-${String(body.workspace ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'default'}` : null
-  const tools = [...(body.tools !== false ? TOOLS : []), ...(agent ? AGENT_TOOLS : [])]
+  const tools = [SKILL_TOOL, ...(body.tools !== false ? TOOLS : []), ...(agent ? AGENT_TOOLS : [])]
   const useTools = !hasImages && tools.length > 0
   const skills = (Array.isArray(body.skills) ? body.skills : []).filter((k) => typeof k?.name === 'string' && typeof k?.text === 'string').slice(0, 12).map((k) => ({ name: k.name.slice(0, 60), text: k.text.slice(0, 6000) }))
   const convo = [{ role: 'system', content: systemPrompt({ agent, skills, style: body.style }) }, ...toApiMessages(messages)]

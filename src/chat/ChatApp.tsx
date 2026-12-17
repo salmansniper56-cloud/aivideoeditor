@@ -7,7 +7,7 @@ type ToolEvent = { id: string; name: string; input: Record<string, unknown>; sta
 type WsFile = { path: string; bytes: number }
 type Skill = { id: string; name: string; text: string; on: boolean }
 type Msg = { id: string; role: 'user' | 'assistant'; content: string; images?: string[]; files?: string[]; thinking?: string; tools?: ToolEvent[]; error?: string; streaming?: boolean; notice?: string; wsFiles?: { workspace: string; files: WsFile[] } }
-type Chat = { id: string; title: string; messages: Msg[]; updated: number }
+type Chat = { id: string; title: string; messages: Msg[]; updated: number; pinned?: boolean }
 type ArtifactRef = { msgId: string; index: number }
 
 const STORE = 'salmanai.chats.v1'
@@ -53,12 +53,22 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   const [webTools, setWebTools] = useState(() => localStorage.getItem('salmanai.web') !== '0')
   const [agentMode, setAgentMode] = useState(() => ls('salmanai.agent', '0') === '1')
   const [agentReady, setAgentReady] = useState<boolean | null>(null)
+  const [builtin, setBuiltin] = useState<{ name: string; description: string }[]>([])
   const [style, setStyle] = useState(() => ls('salmanai.style', 'normal'))
   const [theme, setTheme] = useState(() => ls('salmanai.theme', 'dark'))
   const [skills, setSkills] = useState<Skill[]>(() => { try { return JSON.parse(ls('salmanai.skills', '[]')) } catch { return [] } })
   const [plusMenu, setPlusMenu] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [userMenu, setUserMenu] = useState(false)
+  const [chatMenu, setChatMenu] = useState(false)
+  const [infoOpen, setInfoOpen] = useState(() => window.innerWidth > 1280)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [showPinned, setShowPinned] = useState(true)
+  const [showRecents, setShowRecents] = useState(true)
+  const [copiedChat, setCopiedChat] = useState(false)
+  const [listening, setListening] = useState(false)
+  const recRef = useRef<{ stop: () => void } | null>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900)
   const [modelMenu, setModelMenu] = useState(false)
   const [search, setSearch] = useState('')
@@ -87,7 +97,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   useEffect(() => { localStorage.setItem('salmanai.style', style) }, [style])
   useEffect(() => { localStorage.setItem('salmanai.theme', theme) }, [theme])
   useEffect(() => { try { localStorage.setItem('salmanai.skills', JSON.stringify(skills)) } catch { /* full */ } }, [skills])
-  useEffect(() => { fetch('/api/chat-config').then((r) => r.ok ? r.json() : { agent: false }).then((j) => setAgentReady(Boolean(j.agent))).catch(() => setAgentReady(false)) }, [])
+  useEffect(() => { fetch('/api/chat-config').then((r) => r.ok ? r.json() : { agent: false }).then((j) => { setAgentReady(Boolean(j.agent)); setBuiltin(Array.isArray(j.skills) ? j.skills : []) }).catch(() => setAgentReady(false)) }, [])
   useEffect(() => {
     const el = scrollRef.current
     if (el && stickRef.current) el.scrollTop = el.scrollHeight
@@ -237,62 +247,104 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   const filtered = chats.filter((c) => c.title.toLowerCase().includes(search.toLowerCase()))
   const currentModel = MODELS.find((m) => m.id === model) ?? MODELS[0]
 
+  const toggleVoice = () => {
+    type SR = { lang: string; interimResults: boolean; continuous: boolean; start: () => void; stop: () => void; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onend: () => void }
+    const W = window as unknown as { SpeechRecognition?: new () => SR; webkitSpeechRecognition?: new () => SR }
+    const Ctor = W.SpeechRecognition ?? W.webkitSpeechRecognition
+    if (!Ctor) { alert('Voice input works in Chrome or Edge.'); return }
+    if (listening) { recRef.current?.stop(); return }
+    const rec = new Ctor()
+    rec.lang = 'en-US'; rec.interimResults = true; rec.continuous = true
+    const base = input ? input.trimEnd() + ' ' : ''
+    rec.onresult = (e) => setInput(base + Array.from(e.results).map((r) => r[0].transcript).join(''))
+    rec.onend = () => setListening(false)
+    recRef.current = rec; rec.start(); setListening(true)
+  }
+
+  const usedTools = new Set((active?.messages ?? []).flatMap((m) => (m.tools ?? []).map((t) => t.name)))
+  const uploads = (active?.messages ?? []).reduce((n, m) => n + (m.files?.length ?? 0), 0)
+  const pinned = filtered.filter((c) => c.pinned)
+  const recents = filtered.filter((c) => !c.pinned)
+  const recentRow = (c: Chat) => (
+    <div key={c.id} className={`sa-recent ${c.id === activeId ? 'active' : ''}`} onClick={() => { setActiveId(c.id); setArtifact(null); if (window.innerWidth < 900) setSidebarOpen(false) }}>
+      <span>{c.title}</span>
+      <button title={c.pinned ? 'Unpin' : 'Pin'} onClick={(e) => { e.stopPropagation(); setChats((p) => p.map((x) => x.id === c.id ? { ...x, pinned: !x.pinned } : x)) }}><Icon name={c.pinned ? 'x' : 'pointer'} size={13} /></button>
+      <button title="Delete" onClick={(e) => { e.stopPropagation(); deleteChat(c.id) }}><Icon name="trash" size={13} /></button>
+    </div>
+  )
+
   const composer = (
-    <div className="sa-composer" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void addFiles(e.dataTransfer.files) }}>
-      {pending.length > 0 && (
-        <div className="sa-pending">
-          {pending.map((p, i) => (
-            <div key={i} className="sa-file-chip">
-              {p.image ? <img src={p.image} alt="" /> : <span className="sa-file-ext">{p.name.split('.').pop()?.slice(0, 4).toUpperCase()}</span>}
-              <span>{p.name}</span>
-              <button onClick={() => setPending((x) => x.filter((_, j) => j !== i))} aria-label="Remove"><Icon name="x" size={11} /></button>
-            </div>
-          ))}
-        </div>
-      )}
-      <textarea
-        ref={taRef} value={input} rows={1} autoFocus
-        placeholder={active ? 'Reply to SalmanAI…' : 'How can I help you today?'}
-        onChange={(e) => setInput(e.target.value)}
-        onPaste={(e) => { const f = Array.from(e.clipboardData.files); if (f.length) { e.preventDefault(); void addFiles(f) } }}
-        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit() } }}
-      />
-      <div className="sa-composer-bar">
-        <div className="sa-composer-left">
+    <div className="sa-composer-wrap">
+      <div className="sa-composer" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void addFiles(e.dataTransfer.files) }}>
+        {pending.length > 0 && (
+          <div className="sa-pending">
+            {pending.map((p, i) => (
+              <div key={i} className="sa-file-chip">
+                {p.image ? <img src={p.image} alt="" /> : <span className="sa-file-ext">{p.name.split('.').pop()?.slice(0, 4).toUpperCase()}</span>}
+                <span>{p.name}</span>
+                <button onClick={() => setPending((x) => x.filter((_, j) => j !== i))} aria-label="Remove"><Icon name="x" size={11} /></button>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="sa-composer-row">
           <div className="sa-pop-wrap">
-            <button className="sa-icon-btn" title="Add files, styles and skills" onClick={() => setPlusMenu(!plusMenu)}><Icon name="plus" size={18} /></button>
+            <button className="sa-icon-btn round" title="Add files, tools, styles and skills" onClick={() => setPlusMenu(!plusMenu)}><Icon name="plus" size={18} /></button>
             {plusMenu && (
               <div className="sa-pop up" onMouseLeave={() => setPlusMenu(false)}>
                 <button onClick={() => { setPlusMenu(false); fileRef.current?.click() }}><Icon name="upload" size={15} />Add files or photos</button>
-                <button onClick={() => { setPlusMenu(false); setSkillsOpen(true) }}><Icon name="layers" size={15} />Skills <small>{skills.filter((k) => k.on).length} on</small></button>
-                <div className="sa-pop-label">Response style</div>
+                <div className="sa-pop-label">Tools</div>
+                <button onClick={() => setWebTools(!webTools)}><Icon name="zoomIn" size={15} />Web search<i className={`sa-switch sm ${webTools ? 'on' : ''}`}><i /></i></button>
+                <button onClick={() => setThinking(!thinking)}><Icon name="sparkles" size={15} />Extended thinking<i className={`sa-switch sm ${thinking ? 'on' : ''}`}><i /></i></button>
+                <button onClick={() => setAgentMode(!agentMode)} title={agentReady === false ? 'Agent runner not connected yet' : ''}><Icon name="zap" size={15} />Agent mode<i className={`sa-switch sm ${agentMode ? 'on' : ''}`}><i /></i></button>
+                <button onClick={() => { setPlusMenu(false); setSkillsOpen(true) }}><Icon name="layers" size={15} />Skills <small>{builtin.length + skills.filter((k) => k.on).length}</small></button>
+                <div className="sa-pop-label">Style</div>
                 {STYLES.map((st) => <button key={st.id} onClick={() => { setStyle(st.id); setPlusMenu(false) }}><span className="sa-pop-text"><b>{st.name}</b><small>{st.desc}</small></span>{style === st.id && <Icon name="check" size={14} />}</button>)}
               </div>
             )}
           </div>
           <input ref={fileRef} type="file" multiple hidden onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = '' }} />
-          <button className={`sa-toggle ${thinking ? 'on' : ''}`} title="Extended thinking" onClick={() => setThinking(!thinking)}><Icon name="sparkles" size={15} /><span>Think</span></button>
-          <button className={`sa-toggle ${agentMode ? 'on' : ''}`} title={agentReady === false ? 'Agent runner is not connected yet (AGENT_RUNNER_URL)' : 'Agent mode: runs code, creates files'} onClick={() => setAgentMode(!agentMode)}><Icon name="zap" size={15} /><span>Agent</span></button>
-          <button className={`sa-toggle ${webTools ? 'on' : ''}`} title="Web search" onClick={() => setWebTools(!webTools)}><Icon name="zoomIn" size={15} /><span>Search</span></button>
-        </div>
-        <div className="sa-composer-right">
-          <div className="sa-model">
-            <button className="sa-model-btn" onClick={() => setModelMenu(!modelMenu)}>{currentModel.name}<Icon name="chevronDown" size={13} /></button>
-            {modelMenu && (
-              <div className="sa-model-menu" onMouseLeave={() => setModelMenu(false)}>
-                {MODELS.map((m) => (
-                  <button key={m.id} onClick={() => { setModel(m.id); setModelMenu(false) }}>
-                    <div><b>{m.name}</b><small>{m.desc}</small></div>{m.id === model && <Icon name="check" size={15} />}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          {style !== 'normal' && <span className="sa-style-tag" onClick={() => setStyle('normal')} title="Click to reset">{STYLES.find((x) => x.id === style)?.name} ×</span>}
+          <textarea
+            ref={taRef} value={input} rows={1} autoFocus
+            placeholder={active ? 'Reply' : 'How can I help you today?'}
+            onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => { const f = Array.from(e.clipboardData.files); if (f.length) { e.preventDefault(); void addFiles(f) } }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submit() } }}
+          />
+          <button className={`sa-icon-btn ${listening ? 'rec' : ''}`} title="Voice input" onClick={toggleVoice}><Icon name="mic" size={17} /></button>
           {busy
             ? <button className="sa-send stop" title="Stop" onClick={() => abortRef.current?.abort()}><span className="sa-stop-sq" /></button>
-            : <button className="sa-send" title="Send" disabled={!input.trim() && !pending.length} onClick={() => void submit()}><Icon name="arrowUp" size={17} /></button>}
+            : (input.trim() || pending.length)
+              ? <button className="sa-send" title="Send" onClick={() => void submit()}><Icon name="arrowUp" size={17} /></button>
+              : <button className="sa-icon-btn" title="Voice input" onClick={toggleVoice}><Icon name="audioLines" size={17} /></button>}
         </div>
+        {(webTools || thinking || agentMode || style !== 'normal') && (
+          <div className="sa-chips">
+            {webTools && <span onClick={() => setWebTools(false)}><Icon name="zoomIn" size={12} />Search ×</span>}
+            {thinking && <span onClick={() => setThinking(false)}><Icon name="sparkles" size={12} />Thinking ×</span>}
+            {agentMode && <span onClick={() => setAgentMode(false)}><Icon name="zap" size={12} />Agent ×</span>}
+            {style !== 'normal' && <span onClick={() => setStyle('normal')}>{STYLES.find((x) => x.id === style)?.name} ×</span>}
+          </div>
+        )}
+      </div>
+      <div className="sa-under">
+        <span className="sa-disclaimer">SalmanAI is AI and can make mistakes.</span>
+        <div className="sa-pop-wrap">
+          <button className="sa-model-btn" onClick={() => setModelMenu(!modelMenu)}><b>{currentModel.name.replace('Nemotron ', '')}</b>{thinking ? ' Extended' : ' Standard'}<Icon name="chevronDown" size={12} /></button>
+          {modelMenu && (
+            <div className="sa-model-menu" onMouseLeave={() => setModelMenu(false)}>
+              {MODELS.map((m) => (
+                <button key={m.id} onClick={() => { setModel(m.id); setModelMenu(false) }}>
+                  <div><b>{m.name}</b><small>{m.desc}</small></div>{m.id === model && <Icon name="check" size={15} />}
+                </button>
+              ))}
+              <div className="sa-pop-label">Effort</div>
+              <button onClick={() => { setThinking(false); setModelMenu(false) }}><div><b>Standard</b><small>Answers right away</small></div>{!thinking && <Icon name="check" size={15} />}</button>
+              <button onClick={() => { setThinking(true); setModelMenu(false) }}><div><b>Extended</b><small>Thinks before answering</small></div>{thinking && <Icon name="check" size={15} />}</button>
+            </div>
+          )}
+        </div>
+        <span className="sa-auto">{agentMode ? 'Agent' : 'Auto'}</span>
       </div>
     </div>
   )
@@ -301,26 +353,29 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
     <div data-theme={theme} className={`sa-app ${sidebarOpen ? 'sb-open' : 'sb-closed'} ${artifactCode ? 'with-artifact' : ''}`}>
       <aside className="sa-sidebar">
         <div className="sa-sb-top">
-          <button className="sa-icon-btn" title="Toggle sidebar" onClick={() => setSidebarOpen(!sidebarOpen)}><Icon name="rows" size={18} /></button>
-          <span className="sa-brand"><span className="sa-logo"><Icon name="sparkles" size={15} /></span>SalmanAI</span>
+          <button className="sa-icon-btn" title="Home" onClick={() => onNavigate('#/home')}><Icon name="rows" size={17} /></button>
+          <button className="sa-icon-btn" title="Close sidebar" onClick={() => setSidebarOpen(false)}><Icon name="layers" size={17} /></button>
+          <button className="sa-icon-btn" title="Back" onClick={() => history.back()}><Icon name="chevronLeft" size={17} /></button>
+          <button className="sa-icon-btn" title="Forward" onClick={() => history.forward()}><Icon name="chevronRight" size={17} /></button>
         </div>
-        <button className="sa-new" onClick={newChat}><span className="sa-new-plus"><Icon name="plus" size={14} /></span>New chat</button>
         <nav className="sa-nav">
-          <button onClick={() => onNavigate('#/studio')}><Icon name="film" size={16} />Video Studio</button>
-          <button onClick={() => onNavigate('#/auto-edit')}><Icon name="scissors" size={16} />Auto Edit</button>
-          <button onClick={() => onNavigate('#/agent')}><Icon name="zap" size={16} />Agent Workspace</button>
-          <button onClick={() => onNavigate('#/learning')}><Icon name="layers" size={16} />Skills &amp; Learning</button>
+          <button onClick={newChat}><Icon name="plus" size={17} />New</button>
+          <button onClick={() => { setSearchOpen(true); setTimeout(() => searchRef.current?.focus()) }}><Icon name="zoomIn" size={17} />Search</button>
+          <button onClick={() => onNavigate('#/studio')}><Icon name="folder" size={17} />Projects</button>
+          <button onClick={() => onNavigate('#/learning')}><Icon name="rows" size={17} />Your library</button>
+          <button onClick={() => onNavigate('#/auto-edit')}><Icon name="scissors" size={17} />Auto Edit</button>
+          <button onClick={() => onNavigate('#/agent')}><Icon name="zap" size={17} />Agent<span className="sa-beta">Beta</span></button>
+          <button onClick={() => setSkillsOpen(true)}><Icon name="layers" size={17} />Skills</button>
         </nav>
-        <div className="sa-search"><Icon name="zoomIn" size={14} /><input placeholder="Search chats" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
-        <div className="sa-recents-label">Recents</div>
+        {searchOpen && <div className="sa-search"><Icon name="zoomIn" size={14} /><input ref={searchRef} placeholder="Search chats" value={search} onChange={(e) => setSearch(e.target.value)} onBlur={() => { if (!search) setSearchOpen(false) }} /></div>}
         <div className="sa-recents">
-          {filtered.map((c) => (
-            <div key={c.id} className={`sa-recent ${c.id === activeId ? 'active' : ''}`} onClick={() => { setActiveId(c.id); setArtifact(null); if (window.innerWidth < 900) setSidebarOpen(false) }}>
-              <span>{c.title}</span>
-              <button title="Delete" onClick={(e) => { e.stopPropagation(); deleteChat(c.id) }}><Icon name="trash" size={13} /></button>
-            </div>
-          ))}
-          {!filtered.length && <div className="sa-recents-empty">No chats yet</div>}
+          {pinned.length > 0 && <>
+            <button className="sa-sec" onClick={() => setShowPinned(!showPinned)}>Pinned <Icon name={showPinned ? 'chevronDown' : 'chevronRight'} size={12} /></button>
+            {showPinned && pinned.map(recentRow)}
+          </>}
+          <button className="sa-sec" onClick={() => setShowRecents(!showRecents)}>Recents <Icon name={showRecents ? 'chevronDown' : 'chevronRight'} size={12} /></button>
+          {showRecents && recents.map(recentRow)}
+          {!filtered.length && <div className="sa-recents-empty">{search ? 'No matching chats' : 'No chats yet'}</div>}
         </div>
         <div className="sa-pop-wrap">
           {userMenu && (
@@ -331,18 +386,35 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
               <button onClick={() => { if (confirm('Delete all chats?')) { setChats([]); newChat() } }}><Icon name="trash" size={15} />Delete all chats</button>
             </div>
           )}
-          <button className="sa-user" onClick={() => setUserMenu(!userMenu)}><span className="sa-avatar">S</span><div><b>Salman</b><small>{agentReady ? 'Agent connected' : 'Nemotron on NVIDIA'}</small></div><Icon name="chevronDown" size={14} /></button>
+          <div className="sa-user-bar">
+            <button className="sa-user" onClick={() => setUserMenu(!userMenu)}><span className="sa-avatar">S</span><div><b>salman <span className="sa-plan">· Pro</span></b></div><Icon name="chevronDown" size={13} /></button>
+            <button className="sa-icon-btn" title={theme === 'dark' ? 'Light mode' : 'Dark mode'} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}><Icon name={theme === 'dark' ? 'eye' : 'eyeOff'} size={15} /></button>
+          </div>
         </div>
       </aside>
       {sidebarOpen && <div className="sa-scrim" onClick={() => setSidebarOpen(false)} />}
 
       <main className="sa-main">
         <header className="sa-topbar">
-          {!sidebarOpen && <button className="sa-icon-btn" onClick={() => setSidebarOpen(true)}><Icon name="rows" size={18} /></button>}
-          {!sidebarOpen && <button className="sa-icon-btn" title="New chat" onClick={newChat}><Icon name="plus" size={18} /></button>}
-          {active && <div className="sa-title">{active.title}<Icon name="chevronDown" size={13} /></div>}
+          {!sidebarOpen && <button className="sa-icon-btn" title="Open sidebar" onClick={() => setSidebarOpen(true)}><Icon name="layers" size={17} /></button>}
+          {!sidebarOpen && <button className="sa-icon-btn" title="New chat" onClick={newChat}><Icon name="plus" size={17} /></button>}
+          {active && (
+            <div className="sa-crumb sa-pop-wrap">
+              <span className="sa-crumb-root" onClick={newChat}>SalmanAI</span><span className="sa-crumb-sep">/</span>
+              <span className="sa-crumb-title">{active.title}</span>
+              <button className="sa-icon-btn" onClick={() => setChatMenu(!chatMenu)}><Icon name="rows" size={14} /></button>
+              {chatMenu && (
+                <div className="sa-pop down" onMouseLeave={() => setChatMenu(false)}>
+                  <button onClick={() => { setChats((p) => p.map((x) => x.id === active.id ? { ...x, pinned: !x.pinned } : x)); setChatMenu(false) }}><Icon name="pointer" size={15} />{active.pinned ? 'Unpin' : 'Pin'}</button>
+                  <button onClick={() => { const t = prompt('Rename chat', active.title); if (t?.trim()) setChats((p) => p.map((x) => x.id === active.id ? { ...x, title: t.trim().slice(0, 80) } : x)); setChatMenu(false) }}><Icon name="type" size={15} />Rename</button>
+                  <button onClick={() => { setChatMenu(false); deleteChat(active.id) }}><Icon name="trash" size={15} />Delete</button>
+                </div>
+              )}
+            </div>
+          )}
           <div className="sa-top-spacer" />
-          {active && <button className="sa-share" onClick={() => { void navigator.clipboard.writeText(active.messages.map((m) => `${m.role === 'user' ? 'You' : 'SalmanAI'}: ${m.content}`).join('\n\n')); alert('Chat copied to clipboard') }}>Copy chat</button>}
+          {active && <button className="sa-share" onClick={() => { void navigator.clipboard.writeText(active.messages.map((m) => `${m.role === 'user' ? 'You' : 'SalmanAI'}: ${m.content}`).join('\n\n')); setCopiedChat(true); setTimeout(() => setCopiedChat(false), 1500) }}><Icon name={copiedChat ? 'check' : 'share'} size={14} />{copiedChat ? 'Copied' : 'Share'}</button>}
+          {active && <button className={`sa-icon-btn ${infoOpen ? 'on' : ''}`} title="Session details" onClick={() => setInfoOpen(!infoOpen)}><Icon name="maximize" size={16} /></button>}
         </header>
 
         {!active ? (
@@ -354,17 +426,34 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
             </div>
           </div>
         ) : (
-          <>
-            <div className="sa-scroll" ref={scrollRef} onScroll={(e) => { const el = e.currentTarget; stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
-              <div className="sa-thread">
-                {active.messages.map((m, i) => m.role === 'user'
-                  ? <UserBubble key={m.id} m={m} canEdit={!busy} onEdit={(t) => editAndResend(m.id, t)} />
-                  : <AssistantMsg key={m.id} m={m} last={i === active.messages.length - 1} onRetry={retry}
-                      onOpen={(index) => { setArtifact({ msgId: m.id, index }); setArtifactTab('preview') }} />)}
+          <div className="sa-body">
+            <div className="sa-col">
+              <div className="sa-scroll" ref={scrollRef} onScroll={(e) => { const el = e.currentTarget; stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
+                <div className="sa-thread">
+                  {active.messages.map((m, i) => m.role === 'user'
+                    ? <UserBubble key={m.id} m={m} canEdit={!busy} onEdit={(t) => editAndResend(m.id, t)} />
+                    : <AssistantMsg key={m.id} m={m} last={i === active.messages.length - 1} onRetry={retry}
+                        onOpen={(index) => { setArtifact({ msgId: m.id, index }); setArtifactTab('preview') }} />)}
+                </div>
               </div>
+              <div className="sa-dock">{composer}</div>
             </div>
-            <div className="sa-dock">{composer}<p className="sa-disclaimer">SalmanAI can make mistakes. Please double-check responses.</p></div>
-          </>
+            {infoOpen && !artifactCode && (
+              <aside className="sa-info">
+                <div className="sa-info-card">
+                  <div className="sa-info-h">Model</div>
+                  <div className="sa-info-row"><Icon name="sparkles" size={15} />{currentModel.name}<small>{thinking ? 'Extended' : 'Standard'}</small></div>
+                  <div className="sa-info-row"><Icon name="zap" size={15} />Agent mode<small>{agentMode ? (agentReady ? 'On' : 'Not connected') : 'Off'}</small></div>
+                  <div className="sa-info-sep" />
+                  <div className="sa-info-h">Used in this session</div>
+                  <div className="sa-info-row"><Icon name="upload" size={15} />Uploads<small>{uploads}</small></div>
+                  <div className="sa-info-row"><Icon name="zoomIn" size={15} />Web search<small>{usedTools.has('web_search') || usedTools.has('read_url') ? 'Used' : webTools ? 'On' : 'Off'}</small></div>
+                  <div className="sa-info-row"><Icon name="layers" size={15} />Skills<small>{skills.filter((k) => k.on).map((k) => k.name).join(', ') || 'None'}</small></div>
+                  <div className="sa-info-row"><Icon name="folder" size={15} />Workspace<small>{usedTools.has('bash') || usedTools.has('write_file') ? 'Files created' : '—'}</small></div>
+                </div>
+              </aside>
+            )}
+          </div>
         )}
       </main>
 
@@ -396,6 +485,14 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
             <p className="sa-modal-sub">Skills are instruction files (like <code>SKILL.md</code>) that teach SalmanAI how to do a task your way. Turned-on skills are used in every chat.</p>
             <label className="sa-skill-upload"><Icon name="cloudUpload" size={18} />Upload .md skill files<input type="file" accept=".md,.txt,text/markdown,text/plain" multiple hidden onChange={(e) => { if (e.target.files) void importSkills(e.target.files); e.target.value = '' }} /></label>
             <div className="sa-skill-list">
+              <div className="sa-pop-label">Built-in ({builtin.length})</div>
+              {builtin.map((k) => (
+                <div key={k.name} className="sa-skill builtin">
+                  <div><b>{k.name}</b><small title={k.description}>{k.description}</small></div>
+                  <span className="sa-skill-tag">Auto</span>
+                </div>
+              ))}
+              <div className="sa-pop-label">Your skills ({skills.length})</div>
               {skills.map((k) => (
                 <div key={k.id} className="sa-skill">
                   <div><b>{k.name}</b><small>{k.text.replace(/^---[\s\S]*?---/, '').trim().slice(0, 110)}</small></div>
@@ -472,8 +569,8 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
         ) : null}
         {m.tools?.filter((t) => !['bash', 'write_file', 'read_file', 'list_files'].includes(t.name)).map((t) => (
           <div key={t.id} className="sa-tool">
-            {t.status === 'running' ? <Icon name="loader" size={13} spin /> : <Icon name={t.name === 'web_search' ? 'zoomIn' : 'eye'} size={13} />}
-            <span>{t.name === 'web_search' ? `Searched the web: ${String(t.input.query ?? '')}` : `Read ${String(t.input.url ?? '')}`}</span>
+            {t.status === 'running' ? <Icon name="loader" size={13} spin /> : <Icon name={t.name === 'web_search' ? 'zoomIn' : t.name === 'load_skill' ? 'layers' : 'eye'} size={13} />}
+            <span>{t.name === 'web_search' ? `Searched the web: ${String(t.input.query ?? '')}` : t.name === 'load_skill' ? `Using skill: ${String(t.input.name ?? '')}` : `Read ${String(t.input.url ?? '')}`}</span>
             {t.sources && t.sources.length > 0 && (
               <div className="sa-sources">{t.sources.slice(0, 6).map((s) => <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" title={s.url}>{hostOf(s.url)}</a>)}</div>
             )}
