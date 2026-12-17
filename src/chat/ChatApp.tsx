@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { markdownToHtml, splitSegments } from './markdown'
+import { downloadFile, fileNameOf, kindOf, KIND_LABEL, parseSheets, parseSlides, type FileKind } from './files'
 import './chat.css'
 
 type ToolEvent = { id: string; name: string; input: Record<string, unknown>; status: 'running' | 'done'; summary?: string; sources?: { title: string; url: string }[]; output?: string; code?: number }
@@ -23,6 +24,7 @@ const SUGGESTIONS = [
   { icon: 'film', label: 'Video ideas', prompt: 'Give me 5 viral Reel ideas for a Suzuki dealership' },
 ] as const
 const PREVIEWABLE = new Set(['html', 'svg'])
+const isPreviewable = (lang: string) => PREVIEWABLE.has(lang) || fileNameOf(lang) !== null
 const STYLES = [
   { id: 'normal', name: 'Normal', desc: 'Default responses' },
   { id: 'concise', name: 'Concise', desc: 'Shorter, more direct' },
@@ -150,7 +152,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
               const content = m.content + data.text
               if (!autoOpened) {
                 const segs = splitSegments(content).filter((s) => s.kind === 'code')
-                const idx = segs.findIndex((s) => s.kind === 'code' && PREVIEWABLE.has(s.lang))
+                const idx = segs.findIndex((s) => s.kind === 'code' && isPreviewable(s.lang))
                 if (idx >= 0) { autoOpened = true; setTimeout(() => { setArtifact({ msgId: assistantId, index: idx }); setArtifactTab('code') }) }
               }
               return { ...m, content }
@@ -457,31 +459,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
         )}
       </main>
 
-      {artifactCode && (
-        <section className="sa-artifact">
-          <header>
-            <div className="sa-art-tabs">
-              <button className={artifactTab === 'preview' ? 'on' : ''} onClick={() => setArtifactTab('preview')}><Icon name="eye" size={14} />Preview</button>
-              <button className={artifactTab === 'code' ? 'on' : ''} onClick={() => setArtifactTab('code')}>{'</>'} Code</button>
-            </div>
-            <div className="sa-art-actions">
-              <CopyBtn text={artifactCode.code} />
-              {artifactCode.lang === 'html' && <button className="sa-icon-btn" title="Save as PDF / print" onClick={() => {
-                const html = artifactCode.code.includes('</body>') ? artifactCode.code.replace('</body>', '<script>window.addEventListener("load",()=>setTimeout(()=>print(),400))</script></body>') : artifactCode.code + '<script>window.addEventListener("load",()=>setTimeout(()=>print(),400))</script>'
-                window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank')
-              }}><Icon name="download" size={15} /><span>PDF</span></button>}
-              <button className="sa-icon-btn" title="Download" onClick={() => {
-                const blob = new Blob([artifactCode.code], { type: artifactCode.lang === 'svg' ? 'image/svg+xml' : 'text/html' })
-                const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `salmanai.${artifactCode.lang}`; a.click()
-              }}><Icon name="download" size={15} /></button>
-              <button className="sa-icon-btn" title="Close" onClick={() => setArtifact(null)}><Icon name="x" size={16} /></button>
-            </div>
-          </header>
-          {artifactTab === 'preview'
-            ? <iframe title="Preview" sandbox="allow-scripts allow-forms allow-modals allow-popups" srcDoc={artifactCode.lang === 'svg' ? `<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#fff">${artifactCode.code}</body>` : artifactCode.code} />
-            : <pre className="sa-art-code"><code>{artifactCode.code}</code></pre>}
-        </section>
-      )}
+      {artifactCode && <ArtifactPanel code={artifactCode.code} lang={artifactCode.lang} closed={artifactCode.closed} tab={artifactTab} setTab={setArtifactTab} onClose={() => setArtifact(null)} />}
       {skillsOpen && (
         <div className="sa-modal-bg" onClick={() => setSkillsOpen(false)}>
           <div className="sa-modal" onClick={(e) => e.stopPropagation()}>
@@ -586,6 +564,8 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
             if (s.kind === 'md') return <div key={i} dangerouslySetInnerHTML={{ __html: markdownToHtml(s.text) }} />
             codeIndex++
             const idx = codeIndex
+            const fname = fileNameOf(s.lang)
+            if (fname) return <FileCard key={i} name={fname} code={s.code} closed={s.closed} onOpen={() => onOpen(idx)} />
             if (PREVIEWABLE.has(s.lang)) {
               return (
                 <button key={i} className="sa-art-card" onClick={() => onOpen(idx)}>
@@ -650,5 +630,83 @@ function AgentStep({ t }: { t: ToolEvent }) {
       </button>
       {open && body && <pre className="sa-step-out">{body}</pre>}
     </div>
+  )
+}
+
+const EXT_COLOR: Record<FileKind, string> = { docx: '#2b579a', pdf: '#d93025', pptx: '#d24726', xlsx: '#1d6f42', html: '#e34c26', svg: '#ffb13b', md: '#6b7280', code: '#7c3aed' }
+
+function FileCard({ name, code, closed, onOpen }: { name: string; code: string; closed: boolean; onOpen: () => void }) {
+  const kind = kindOf(name)
+  const [state, setState] = useState<'idle' | 'busy' | 'err'>('idle')
+  const ext = (name.split('.').pop() ?? '').toUpperCase().slice(0, 4)
+  return (
+    <div className="sa-file-card">
+      <button className="sa-file-main" onClick={onOpen}>
+        <span className="sa-file-badge" style={{ background: EXT_COLOR[kind] }}>{closed ? ext : <Icon name="loader" size={16} spin />}</span>
+        <span className="sa-file-meta"><b>{name}</b><small>{closed ? `${KIND_LABEL[kind]} · click to preview` : 'Writing…'}</small></span>
+      </button>
+      {closed && (
+        <button className="sa-file-dl" title={`Download ${name}`} disabled={state === 'busy'} onClick={async () => {
+          setState('busy')
+          try { await downloadFile(name, code); setState('idle') } catch (e) { console.error(e); setState('err') }
+        }}>
+          {state === 'busy' ? <Icon name="loader" size={15} spin /> : <Icon name="download" size={15} />}<span>{state === 'err' ? 'Retry' : 'Download'}</span>
+        </button>
+      )}
+    </div>
+  )
+}
+
+function ArtifactPanel({ code, lang, closed, tab, setTab, onClose }: { code: string; lang: string; closed: boolean; tab: 'preview' | 'code'; setTab: (t: 'preview' | 'code') => void; onClose: () => void }) {
+  const fname = fileNameOf(lang)
+  const kind: FileKind = fname ? kindOf(fname) : lang === 'svg' ? 'svg' : 'html'
+  const name = fname ?? `salmanai.${lang}`
+  const [busy, setBusy] = useState(false)
+  let preview: React.ReactNode
+  if (kind === 'html' || kind === 'svg') preview = <iframe title="Preview" sandbox="allow-scripts allow-forms allow-modals allow-popups" srcDoc={kind === 'svg' ? `<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#fff">${code}</body>` : code} />
+  else if (kind === 'docx' || kind === 'pdf' || kind === 'md') preview = <div className="sa-paper-wrap"><div className={`sa-paper ${kind}`} dangerouslySetInnerHTML={{ __html: markdownToHtml(code) }} /></div>
+  else if (kind === 'xlsx') preview = (
+    <div className="sa-sheet-wrap">
+      {parseSheets(code).map((sh) => (
+        <div key={sh.name} className="sa-sheet">
+          <div className="sa-sheet-name">{sh.name}</div>
+          <div className="sa-sheet-scroll"><table><tbody>{sh.rows.map((r, ri) => <tr key={ri} className={ri === 0 ? 'head' : ''}><td className="rn">{ri + 1}</td>{r.map((c, ci) => <td key={ci} className={typeof c === 'number' ? 'num' : ''}>{String(c)}</td>)}</tr>)}</tbody></table></div>
+        </div>
+      ))}
+    </div>
+  )
+  else if (kind === 'pptx') preview = (
+    <div className="sa-slides">
+      {parseSlides(code).map((sl, i) => (
+        <div key={i} className={`sa-slide ${i === 0 ? 'cover' : ''}`}>
+          <div className="sa-slide-inner"><h3>{sl.title}</h3>{sl.bullets.length > 0 && (i === 0 ? <p>{sl.bullets.join(' · ')}</p> : <ul>{sl.bullets.map((b, j) => <li key={j}>{b}</li>)}</ul>)}</div>
+          <span className="sa-slide-no">{i + 1}</span>
+        </div>
+      ))}
+    </div>
+  )
+  else preview = <pre className="sa-art-code"><code>{code}</code></pre>
+  return (
+    <section className="sa-artifact">
+      <header>
+        <div className="sa-art-title"><span className="sa-file-badge sm" style={{ background: EXT_COLOR[kind] }}>{(name.split('.').pop() ?? '').toUpperCase().slice(0, 4)}</span><span>{name}</span></div>
+        <div className="sa-art-actions">
+          <div className="sa-art-tabs">
+            <button className={tab === 'preview' ? 'on' : ''} onClick={() => setTab('preview')}><Icon name="eye" size={14} /></button>
+            <button className={tab === 'code' ? 'on' : ''} onClick={() => setTab('code')}>{'</>'}</button>
+          </div>
+          <CopyBtn text={code} />
+          {kind === 'html' && <button className="sa-icon-btn" title="Print or save as PDF" onClick={() => {
+            const html = code.includes('</body>') ? code.replace('</body>', '<script>window.addEventListener("load",()=>setTimeout(()=>print(),400))</script></body>') : code + '<script>window.addEventListener("load",()=>setTimeout(()=>print(),400))</script>'
+            window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank')
+          }}><span>Print</span></button>}
+          <button className="sa-btn sm" disabled={!closed || busy} onClick={async () => { setBusy(true); try { await downloadFile(name, code) } finally { setBusy(false) } }}>
+            {busy ? <Icon name="loader" size={14} spin /> : <Icon name="download" size={14} />}<span>Download</span>
+          </button>
+          <button className="sa-icon-btn" title="Close" onClick={onClose}><Icon name="x" size={16} /></button>
+        </div>
+      </header>
+      {tab === 'preview' ? preview : <pre className="sa-art-code"><code>{code}</code></pre>}
+    </section>
   )
 }

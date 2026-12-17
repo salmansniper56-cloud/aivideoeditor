@@ -64,12 +64,14 @@ export type Segment = { kind: 'md'; text: string } | { kind: 'code'; lang: strin
 /** Splits a message into Markdown and fenced-code segments (handles an unclosed fence while streaming). */
 export function splitSegments(src: string): Segment[] {
   const out: Segment[] = []
-  const re = /```([\w+-]*)[^\n]*\n([\s\S]*?)(```|$)/g
+  const re = /```([^\n`]*)\n([\s\S]*?)(\n```|$)/g
   let last = 0
   let m: RegExpExecArray | null
   while ((m = re.exec(src))) {
     if (m.index > last) out.push({ kind: 'md', text: src.slice(last, m.index) })
-    out.push({ kind: 'code', lang: m[1].toLowerCase(), code: m[2].replace(/\n$/, ''), closed: m[3] === '```' })
+    const info = m[1].trim()
+    const lang = /^file[:=]/i.test(info) ? info : (info.split(/\s/)[0] ?? '').toLowerCase()
+    out.push({ kind: 'code', lang, code: m[2].replace(/\n$/, ''), closed: m[3] !== '' })
     last = re.lastIndex
     if (m[0].length === 0) break
   }

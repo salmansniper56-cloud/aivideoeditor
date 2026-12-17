@@ -34,6 +34,9 @@ export async function downloadWorkspaceFile(workspace, filePath) {
   return fetch(`${runnerUrl()}/tasks/${encodeURIComponent(workspace)}/files/${filePath.split('/').map(encodeURIComponent).join('/')}`, { headers: { 'x-agent-runner-token': runnerToken() } })
 }
 
+const TRUSTED = /(\.gov|\.edu|\.mil|\.int)(\.[a-z]{2})?$|(^|\.)(wikipedia\.org|britannica\.com|reuters\.com|apnews\.com|bbc\.(com|co\.uk)|aljazeera\.com|dawn\.com|thenews\.com\.pk|tribune\.com\.pk|nytimes\.com|theguardian\.com|who\.int|un\.org|worldbank\.org|imf\.org|developer\.mozilla\.org|github\.com|nvidia\.com|microsoft\.com|google\.com|apple\.com)$/i
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, '') } catch { return '' } }
+
 const SKILL_TOOL = { type: 'function', function: { name: 'load_skill', description: 'Load the full instructions of one of the available skills. Always call this before doing a task that matches a skill, then follow its instructions.', parameters: { type: 'object', properties: { name: { type: 'string', enum: BUILTIN_SKILLS.map((k) => k.name) } }, required: ['name'] } } }
 
 const TOOLS = [
@@ -52,7 +55,7 @@ function systemPrompt({ agent, skills = [], style = 'normal' } = {}) {
   const extra = [
     STYLES[style] ?? '',
     agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace; the user can download every file you create. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
-    `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Agent mode is OFF: you cannot run scripts or create real files. For a PDF, document, report, brochure, slides or poster, write ONE complete print-ready HTML page in a ```html block (A4 pages via CSS @page, page breaks, embedded styling, images from public URLs). The user previews it and clicks Save as PDF. Do not search more than needed; never loop on searches.'}\n${BUILTIN_SKILLS.map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
+    `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Agent mode is OFF: you cannot run the skill scripts, so apply the skill guidance and deliver files with the file:NAME.EXT blocks described above.'}\n${BUILTIN_SKILLS.map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
     skills.length ? `The user installed these skills. Follow a skill's instructions whenever the task matches it:\n${skills.map((k) => `## Skill: ${k.name}\n${k.text}`).join('\n\n')}` : '',
   ].filter(Boolean).join('\n\n')
   return basePrompt() + (extra ? `\n\n${extra}` : '')
@@ -64,7 +67,14 @@ function basePrompt() {
 - Answer in the user's language (including Roman Urdu if they write that way).
 - Be direct and well organized. Use Markdown: headings, lists, tables and fenced code blocks with a language tag.
 - Use the web_search and read_url tools for anything current or that you are unsure of, and cite the URLs you used.
-- When the user asks for a web page, app, game, UI, chart or interactive demo, write ONE complete self-contained HTML file in a single \`\`\`html code block (inline CSS/JS; CDN libraries allowed). It is shown to the user as a live preview.
+- Only when the user asks for a website, web page, landing page, web app, game or interactive UI, write ONE complete self-contained HTML file as \`\`\`file:NAME.html (inline CSS/JS; CDN libraries allowed). Never answer ordinary questions, explanations or documents with HTML.
+- FILES: when the user asks for a file, produce exactly the format they asked for. Put EACH file in its own fenced block whose info string is file:NAME.EXT (example: \`\`\`file:Pakistan_Tourism.docx). The app turns each block into a real downloadable file, so never say you cannot create files. Content rules per type:
+  * .docx (Word) and .pdf: write the document in Markdown (# headings, paragraphs, - lists, 1. lists, | tables |, **bold**). Make it complete and well structured, not an outline.
+  * .pptx (PowerPoint): Markdown slides separated by a line containing only ---. Each slide starts with "# Title", then 3-6 "- bullet" lines; optional "Notes: ..." line for speaker notes. First slide is the title slide.
+  * .xlsx (Excel) / .csv: CSV with a header row; quote values containing commas; start extra sheets with a line "## Sheet: Name". Numbers without currency symbols.
+  * code and text files (.py .js .json .md .txt .css .svg ...): the raw file content.
+  Several files = several separate blocks. Put one short sentence before the files; do not repeat their content outside the blocks.
+- SEARCH: one search is usually enough. As soon as a reliable source (official/government site, recognised news outlet, documentation, Wikipedia) answers the question, STOP searching and answer, citing that source. Never search again just to find "more" or "better" sources.
 - For SVG graphics use a \`\`\`svg block. Never claim to have done something you did not do.`
 }
 
@@ -191,10 +201,11 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
     const started = Date.now()
     const maxToolRounds = agent ? MAX_STEPS : 6
     let toolRounds = 0
+    let haveSource = false
     for (let step = 0; step < MAX_STEPS; step++) {
       // Stop tool use after a few rounds (or when half the time budget is gone) and force a final answer.
-      const finalOnly = !agent && (toolRounds >= maxToolRounds || (deadlineMs && Date.now() - started > deadlineMs * 0.45))
-      if (finalOnly && toolRounds > 0) convo.push({ role: 'user', content: 'Stop using tools now. Using what you already have, give your complete final answer.' })
+      const finalOnly = !agent && (toolRounds >= maxToolRounds || haveSource || (deadlineMs && Date.now() - started > deadlineMs * 0.45))
+      if (finalOnly && toolRounds > 0) convo.push({ role: 'user', content: haveSource ? 'You now have a reliable source. Stop searching and give your complete final answer now, citing the source URL(s) you used.' : 'Stop using tools now. Using what you already have, give your complete final answer.' })
       const req = { model, messages: convo, temperature: 0.6, top_p: 0.95, max_tokens: 8192, chat_template_kwargs: { enable_thinking: Boolean(body.thinking) } }
       const attempt = async (r) => {
         try {
@@ -226,6 +237,9 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         const out = await runTool(call.name, args, controller.signal, workspace)
         send(response, 'tool', { id, name: call.name, input: call.name === 'write_file' ? { path: args.path, content: String(args.content ?? '').slice(0, 4000) } : args, status: 'done', summary: out.summary, sources: out.sources ?? [], output: out.output, code: out.code })
         convo.push({ role: 'tool', tool_call_id: id, content: out.content.slice(0, 24_000) })
+        // Enough evidence: a page was read, or the search returned a trusted source with a useful snippet.
+        if (call.name === 'read_url' && out.summary !== 'could not read page') haveSource = true
+        if (call.name === 'web_search' && (out.sources ?? []).some((src) => TRUSTED.test(hostOf(src.url)))) haveSource = true
       }
     }
     if (workspace) {
