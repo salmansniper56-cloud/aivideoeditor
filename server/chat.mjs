@@ -265,6 +265,17 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
 
   try {
     const started = Date.now()
+    // Snapshot the workspace so only files created or changed during THIS answer are shown (like Claude).
+    const before = new Map()
+    if (workspace) {
+      const snap = await runnerExec(workspace, 'list_files', {}, controller.signal).catch(() => null)
+      for (const f of snap?.files ?? []) before.set(f.path, `${f.bytes}:${f.mtime ?? ''}`)
+    }
+    const showChanged = async () => {
+      const listed = await runnerExec(workspace, 'list_files', {}, controller.signal).catch(() => null)
+      const changed = (listed?.files ?? []).filter((f) => !f.path.startsWith('.') && before.get(f.path) !== `${f.bytes}:${f.mtime ?? ''}`)
+      if (changed.length) send(response, 'files', { workspace, files: changed.slice(0, 100).map(({ path: p, bytes }) => ({ path: p, bytes })) })
+    }
     const maxToolRounds = agent ? MAX_STEPS : 6
     let toolRounds = 0
     let haveSource = false
@@ -330,10 +341,7 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         if (call.name === 'web_search' && (out.sources ?? []).some((src) => TRUSTED.test(hostOf(src.url)))) haveSource = true
       }
       // Show files as soon as they exist, so a long or interrupted task still delivers what it made.
-      if (workspace && result.toolCalls.some((c) => c.name === 'bash' || c.name === 'write_file')) {
-        const listed = await runnerExec(workspace, 'list_files', {}, controller.signal).catch(() => null)
-        if (listed?.files?.length) send(response, 'files', { workspace, files: listed.files.filter((f) => !f.path.startsWith('.')).slice(0, 200) })
-      }
+      if (workspace && result.toolCalls.some((c) => c.name === 'bash' || c.name === 'write_file')) await showChanged()
     }
     // Guarantee: if the user asked for a file type and the model did not output that block, build it from the answer.
     const whole = partial + finalText
@@ -344,10 +352,6 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         if (new RegExp('```file[:=][^\\n]*\\.' + ext + '\\s*\\n', 'i').test(whole) || !body) continue
         send(response, 'text', { text: `\n\n\`\`\`file:${name}.${ext}\n${convertFor(ext, body, name)}\n\`\`\`\n` })
       }
-    }
-    if (workspace) {
-      const listed = await runnerExec(workspace, 'list_files', {}, controller.signal).catch(() => null)
-      if (listed?.files?.length) send(response, 'files', { workspace, files: listed.files.filter((f) => !f.path.startsWith('.')).slice(0, 200) })
     }
     send(response, 'done', {})
   } catch (error) {

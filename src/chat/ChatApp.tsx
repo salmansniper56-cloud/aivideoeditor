@@ -776,7 +776,7 @@ function WorkspaceFiles({ ws, files }: { ws: string; files: WsFile[] }) {
         </div>
       )}
       <div className="sa-wsfiles">
-        <div className="sa-wsfiles-head"><Icon name="folder" size={14} />Files in workspace ({files.length})</div>
+        <div className="sa-wsfiles-head"><Icon name="folder" size={14} />Files created or changed ({files.length})</div>
         {files.slice(0, 40).map((f) => (
           <a key={f.path} href={url(f.path)} className="sa-wsfile">
             <span className="sa-file-ext">{(f.path.split('.').pop() ?? 'file').slice(0, 4).toUpperCase()}</span><span>{f.path}</span><small>{fmtBytes(f.bytes)}</small><Icon name="download" size={13} />

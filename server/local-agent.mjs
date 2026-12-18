@@ -82,7 +82,7 @@ export async function localExec(tool, args = {}, signal) {
       return { code: 0, output: `Wrote ${args.path} (${Buffer.byteLength(String(args.content ?? ''))} bytes)` }
     }
     if (tool === 'read_file') return { code: 0, output: (await readFile(await inside(args.path), 'utf8')).slice(0, 80_000) }
-    if (tool === 'list_files') return { code: 0, files: (await listFiles()).map(({ path: p, bytes }) => ({ path: p, bytes })) }
+    if (tool === 'list_files') return { code: 0, files: (await listFiles()).map(({ path: p, bytes, mtime }) => ({ path: p, bytes, mtime: Math.round(mtime) })) }
     return { code: 1, output: `Unknown tool ${tool}` }
   } catch (error) {
     return { code: 1, output: `Tool error: ${error.message}` }

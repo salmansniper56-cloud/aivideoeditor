@@ -9,5 +9,5 @@ dist/
 logs/
 *.log
 Claude outputs/
-desktop/app/
+desktop/bundle/
 desktop/release/

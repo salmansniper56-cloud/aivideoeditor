@@ -6,7 +6,7 @@ const fs = require('node:fs')
 const net = require('node:net')
 const path = require('node:path')
 
-const APP_DIR = path.join(__dirname, 'app')
+const APP_DIR = path.join(__dirname, 'bundle')
 const CONFIG = () => path.join(app.getPath('userData'), 'config.json')
 
 let win = null

@@ -19,7 +19,7 @@
     "appId": "com.salmanai.desktop",
     "productName": "SalmanAI",
     "directories": { "output": "release" },
-    "files": ["main.cjs", "preload.cjs", "setup.html", "app/**/*"],
+    "files": ["main.cjs", "preload.cjs", "setup.html", "bundle/**/*"],
     "asar": false,
     "win": { "target": "nsis" },
     "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "SalmanAI" }
