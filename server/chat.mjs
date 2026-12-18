@@ -18,11 +18,20 @@ const MAX_STEPS = Number(process.env.CHAT_MAX_STEPS || 60)
 const runnerUrl = () => process.env.AGENT_RUNNER_URL?.replace(/\/$/, '')
 const runnerToken = () => process.env.AGENT_RUNNER_TOKEN?.trim()
 export const agentAvailable = () => localMode() || Boolean(runnerUrl() && runnerToken())
-export const localInfo = () => (localMode() ? { folder: localRoot(), shell: shellName(), platform: process.platform } : null)
+export const localInfo = () => (localMode() ? { folder: localRoot(), shell: shellName(), platform: process.platform, autonomous: desktopAuto } : null)
 
 // Desktop approvals: the agent waits for the user's Allow/Deny before running a command or overwriting a file.
 const pendingApprovals = new Map()
-export function resolveApproval(id, allow) {
+// Desktop autonomous mode: when on, the agent runs commands without asking (the user turns it on in the app).
+let desktopAuto = false
+export const desktopAutoMode = () => desktopAuto
+export function setDesktopAuto(on) {
+  desktopAuto = Boolean(on)
+  if (desktopAuto) for (const [id, done] of [...pendingApprovals]) { pendingApprovals.delete(id); done(true) } // approve anything waiting
+  return desktopAuto
+}
+export function resolveApproval(id, allow, always = false) {
+  if (always && allow) setDesktopAuto(true)
   const p = pendingApprovals.get(String(id))
   if (!p) return false
   pendingApprovals.delete(String(id)); p(Boolean(allow)); return true
@@ -321,7 +330,7 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         try { args = JSON.parse(call.args || '{}') } catch {}
         const id = call.id || `call_${step}_${i}`
         // Desktop: ask the user before running a command or overwriting an existing file.
-        const needsOk = localMode() && workspace === 'local' && !body.autoApprove && (call.name === 'bash' || (call.name === 'write_file' && await fileExists(args.path)))
+        const needsOk = localMode() && workspace === 'local' && !body.autoApprove && !desktopAuto && (call.name === 'bash' || (call.name === 'write_file' && await fileExists(args.path)))
         if (needsOk) {
           send(response, 'approval', { id, name: call.name, input: call.name === 'write_file' ? { path: args.path, content: String(args.content ?? '').slice(0, 4000), overwrite: true } : args })
           const allowed = await waitForApproval(id, controller.signal)

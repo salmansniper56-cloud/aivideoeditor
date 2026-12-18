@@ -440,3 +440,14 @@
 .sa-approve-body { margin: 0; max-height: 220px; overflow: auto; padding: 10px 14px; background: #1a1918; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; color: #e7e5e4; white-space: pre-wrap; word-break: break-word; }
 .sa-approve-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; }
 .sa-app[data-theme='light'] .sa-approve-body { background: #f5f3ec; color: #29261b; }
+
+/* Desktop mode switch (Ask first / Autonomous) */
+.sa-mode-btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 99px; background: transparent; color: var(--text); font-size: 12.5px !important; font-weight: 600; }
+.sa-mode-btn.auto { border-color: rgba(167,139,250,.55); background: rgba(139,92,246,.16); color: #c4b5fd; }
+.sa-under .sa-mode-menu { right: 0; left: auto; transform: none; bottom: 34px; width: 290px; }
+.sa-home .sa-under .sa-mode-menu { bottom: auto; top: 32px; }
+@media (max-width: 760px) { .sa-home .sa-under .sa-mode-menu { top: auto; bottom: 34px; } }
+
+.sa-under .sa-model-menu { color: var(--text); background: #2b2a28; opacity: 1; }
+.sa-under .sa-model-menu small { color: var(--muted); }
+.sa-app[data-theme='light'] .sa-under .sa-model-menu { background: #fff; }

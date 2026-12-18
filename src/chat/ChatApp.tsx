@@ -101,11 +101,16 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   useEffect(() => { localStorage.setItem('salmanai.thinking', thinking ? '1' : '0') }, [thinking])
   useEffect(() => { localStorage.setItem('salmanai.web', webTools ? '1' : '0') }, [webTools])
   useEffect(() => { localStorage.setItem('salmanai.agent', agentMode ? '1' : '0') }, [agentMode])
-  useEffect(() => { localStorage.setItem('salmanai.autoApprove', autoApprove ? '1' : '0') }, [autoApprove])
+  useEffect(() => {
+    localStorage.setItem('salmanai.autoApprove', autoApprove ? '1' : '0')
+    // Desktop: tell the local server right away, so it also applies to the task that is running now.
+    if (local) void fetch('/api/chat-mode', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ autonomous: autoApprove }) }).catch(() => {})
+  }, [autoApprove, local])
+  const [modeMenu, setModeMenu] = useState(false)
   useEffect(() => { const on = () => setAutoApprove(true); window.addEventListener('salmanai-autoapprove', on); return () => window.removeEventListener('salmanai-autoapprove', on) }, [])
   // Close any open popover on outside click or Escape, like Claude's menus.
   useEffect(() => {
-    const closeAll = () => { setPlusMenu(false); setModelMenu(false); setUserMenu(false); setChatMenu(false) }
+    const closeAll = () => { setPlusMenu(false); setModelMenu(false); setUserMenu(false); setChatMenu(false); setModeMenu(false) }
     const onDown = (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.sa-pop-wrap, .sa-model')) closeAll() }
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeAll() }
     document.addEventListener('mousedown', onDown)
@@ -383,7 +388,19 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
             </div>
           )}
         </div>
-        <span className="sa-auto">{agentMode ? 'Agent' : 'Auto'}</span>
+        {local ? (
+          <div className="sa-pop-wrap">
+            <button className={`sa-mode-btn ${autoApprove ? 'auto' : ''}`} onClick={() => setModeMenu(!modeMenu)} title="How SalmanAI acts on your PC">
+              <Icon name={autoApprove ? 'zap' : 'shield'} size={13} />{autoApprove ? 'Autonomous' : 'Ask first'}<Icon name="chevronDown" size={12} />
+            </button>
+            {modeMenu && (
+              <div className="sa-model-menu sa-mode-menu" onMouseLeave={() => setModeMenu(false)}>
+                <button onClick={() => { setAutoApprove(false); setModeMenu(false) }}><div><b>Ask first</b><small>Asks before every command or file overwrite</small></div>{!autoApprove && <Icon name="check" size={15} />}</button>
+                <button onClick={() => { setAutoApprove(true); setAgentMode(true); setModeMenu(false) }}><div><b>Autonomous</b><small>Works on its own in your folder, no prompts</small></div>{autoApprove && <Icon name="check" size={15} />}</button>
+              </div>
+            )}
+          </div>
+        ) : <span className="sa-auto">{agentMode ? 'Agent' : 'Auto'}</span>}
       </div>
     </div>
   )
@@ -792,7 +809,7 @@ function ApprovalCard({ a }: { a: Approval }) {
   const answer = async (allow: boolean, always = false) => {
     setSent(true)
     if (always) { try { localStorage.setItem('salmanai.autoApprove', '1') } catch { /* ignore */ } window.dispatchEvent(new Event('salmanai-autoapprove')) }
-    await fetch('/api/chat-approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: a.id, allow }) }).catch(() => setSent(false))
+    await fetch('/api/chat-approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: a.id, allow, always }) }).catch(() => setSent(false))
   }
   const isCmd = a.name === 'bash'
   return (

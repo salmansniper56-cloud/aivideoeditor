@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { cleanupOldProjects, handleAutoEdit } from './autoedit/projects.mjs'
 import { agentSystemPrompt, readAgentReply, validateIntent } from './editor-agent-core.mjs'
 import { handleLearning } from './learning/routes.mjs'
-import { agentAvailable, builtinSkillList, handleChat, localInfo, resolveApproval, serveWorkspaceFile } from './chat.mjs'
+import { agentAvailable, builtinSkillList, handleChat, localInfo, resolveApproval, serveWorkspaceFile, setDesktopAuto } from './chat.mjs'
 
 const port = Number(process.env.NVIDIA_API_PORT || 3001)
 const model = process.env.NVIDIA_MODEL_ID || 'nvidia/nemotron-3-ultra-550b-a55b'
@@ -268,7 +268,12 @@ const server = createServer(async (request, response) => {
   if (url.pathname === '/api/chat-approve' && request.method === 'POST') {
     if (!isLocalOrigin(request.headers.origin)) { sendJson(response, 403, { error: 'Forbidden' }); return }
     let b; try { b = await readJson(request, 4096) } catch (e) { sendJson(response, 400, { error: e.message }); return }
-    sendJson(response, 200, { ok: resolveApproval(b?.id, b?.allow) }); return
+    sendJson(response, 200, { ok: resolveApproval(b?.id, b?.allow, b?.always) }); return
+  }
+  if (url.pathname === '/api/chat-mode' && request.method === 'POST') {
+    if (!isLocalOrigin(request.headers.origin)) { sendJson(response, 403, { error: 'Forbidden' }); return }
+    let b; try { b = await readJson(request, 1024) } catch (e) { sendJson(response, 400, { error: e.message }); return }
+    sendJson(response, 200, { autonomous: setDesktopAuto(b?.autonomous) }); return
   }
   if (url.pathname === '/api/chat-file' && request.method === 'GET') { await serveWorkspaceFile(url, response); return }
   if (url.pathname === '/api/chat' && request.method === 'POST') {
