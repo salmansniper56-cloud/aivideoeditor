@@ -2,6 +2,7 @@
 import { readPage, webSearch } from './learning/web.mjs'
 import { BUILTIN_SKILLS } from './skills-index.mjs'
 import { convertFor, detectFileIntent, suggestName } from './file-intent.mjs'
+import { fileExists, localExec, localMode, localRoot, openLocalFile, shellName } from './local-agent.mjs'
 
 const OFFICE_SKILLS = new Set(['docx', 'pdf', 'pptx', 'xlsx'])
 
@@ -16,7 +17,24 @@ const MODELS = {
 const MAX_STEPS = Number(process.env.CHAT_MAX_STEPS || 60)
 const runnerUrl = () => process.env.AGENT_RUNNER_URL?.replace(/\/$/, '')
 const runnerToken = () => process.env.AGENT_RUNNER_TOKEN?.trim()
-export const agentAvailable = () => Boolean(runnerUrl() && runnerToken())
+export const agentAvailable = () => localMode() || Boolean(runnerUrl() && runnerToken())
+export const localInfo = () => (localMode() ? { folder: localRoot(), shell: shellName(), platform: process.platform } : null)
+
+// Desktop approvals: the agent waits for the user's Allow/Deny before running a command or overwriting a file.
+const pendingApprovals = new Map()
+export function resolveApproval(id, allow) {
+  const p = pendingApprovals.get(String(id))
+  if (!p) return false
+  pendingApprovals.delete(String(id)); p(Boolean(allow)); return true
+}
+function waitForApproval(id, signal) {
+  return new Promise((resolve) => {
+    const done = (v) => { clearTimeout(t); pendingApprovals.delete(id); resolve(v) }
+    const t = setTimeout(() => done(false), 30 * 60_000)
+    pendingApprovals.set(id, done)
+    signal.addEventListener('abort', () => done(false), { once: true })
+  })
+}
 
 const AGENT_TOOLS = [
   { type: 'function', function: { name: 'bash', description: 'Run a shell command in your persistent Linux workspace (Node 22, Python 3, git, ffmpeg, curl available; you can npm/pip install). Returns exit code and output.', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } } },
@@ -26,6 +44,7 @@ const AGENT_TOOLS = [
 ]
 
 async function runnerExec(workspace, tool, args, signal) {
+  if (localMode()) return localExec(tool, args, signal)
   const res = await fetch(`${runnerUrl()}/workspaces/${encodeURIComponent(workspace)}/exec`, { method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-agent-runner-token': runnerToken() }, body: JSON.stringify({ tool, args }) })
   const json = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(json.error || `Runner returned HTTP ${res.status}`)
@@ -38,6 +57,17 @@ const FILE_MIME = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime'
 export async function serveWorkspaceFile(url, response) {
   const ws = url.searchParams.get('ws') ?? ''
   const filePath = url.searchParams.get('path') ?? ''
+  if (localMode() && ws === 'local' && filePath) {
+    try {
+      const { stream, size } = await openLocalFile(filePath)
+      const ext = filePath.split('.').pop()?.toLowerCase() ?? ''
+      const name = filePath.split(/[\\/]/).pop().replace(/[^\w.-]+/g, '_')
+      const inline = url.searchParams.get('inline') === '1' && FILE_MIME[ext]
+      response.writeHead(200, { 'content-type': inline ? FILE_MIME[ext] : 'application/octet-stream', 'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${name}"`, 'content-length': String(size), 'cache-control': 'no-store' })
+      stream.pipe(response)
+    } catch (error) { response.writeHead(404, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: `File not available: ${error.message}` })) }
+    return
+  }
   if (!/^chat-[a-z0-9-]{3,48}$/.test(ws) || !filePath) { response.writeHead(400, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: 'Invalid file request.' })); return }
   try {
     const upstream = await downloadWorkspaceFile(ws, filePath)
@@ -80,7 +110,7 @@ const STYLES = {
 function systemPrompt({ agent, skills = [], style = 'normal' } = {}) {
   const extra = [
     STYLES[style] ?? '',
-    agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace. Every file you create is shown to the user automatically in the chat: videos, images and audio play inline and every file has a download button. So never explain where to find files or how to download them; just say what you made in one or two sentences. For video/audio use ffmpeg; check the result with ffprobe before finishing. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
+    agent && localMode() ? `DESKTOP AGENT MODE: You are running on the user's own ${process.platform === 'win32' ? 'Windows' : process.platform} PC and work DIRECTLY in their folder: ${localRoot()} (this is the current directory for every command; relative paths are inside it). Tools: bash (commands run in ${shellName()}), write_file, read_file, list_files. These are the user's REAL files: inspect before changing, keep backups when editing important files (copy to name.bak), never delete, move or overwrite anything the user did not ask you to change, and never touch anything outside this folder. The user approves each command before it runs, so if a step is denied, adapt or ask. Check which tools exist on this PC (e.g. python --version, ffmpeg -version) before relying on them, and tell the user if something must be installed. Do the work with tools, verify it, then summarize in a few sentences what you changed or created; files are shown to the user automatically.` : agent ? `AGENT MODE: You have a persistent Linux workspace and tools bash, write_file, read_file, list_files. Act like an autonomous software engineer: plan briefly, then actually do the work with tools, run and test what you build, fix errors, and keep going until the task is truly complete. Put deliverables (code, documents, media) in the workspace. Every file you create is shown to the user automatically in the chat: videos, images and audio play inline and every file has a download button. So never explain where to find files or how to download them; just say what you made in one or two sentences. For video/audio use ffmpeg; check the result with ffprobe before finishing. After finishing, summarize what you did and list the files. Never claim a step you did not run.` : '',
     `SKILLS: You have these built-in skills (expert playbooks). When a request matches one, call load_skill with its name FIRST and follow it.${agent ? ' In agent mode the skill\'s helper files are in the runner at /runner/skills/<name>/ (read them with bash).' : ' Agent mode is OFF: you cannot run the skill scripts, so apply the skill guidance and deliver files with the file:NAME.EXT blocks described above.'}\n${BUILTIN_SKILLS.filter((k) => agent || !OFFICE_SKILLS.has(k.name)).map((k) => `- ${k.name}: ${k.description}`).join('\n')}`,
     skills.length ? `The user installed these skills. Follow a skill's instructions whenever the task matches it:\n${skills.map((k) => `## Skill: ${k.name}\n${k.text}`).join('\n\n')}` : '',
   ].filter(Boolean).join('\n\n')
@@ -112,7 +142,7 @@ async function runTool(name, args, signal, workspace) {
       if (!workspace) return { summary: 'agent mode is off', content: 'Workspace tools are unavailable.' }
       const r = await runnerExec(workspace, name, args, signal)
       const text = r.files ? r.files.map((f) => `${f.path} (${f.bytes} bytes)`).join('\n') || '(empty workspace)' : String(r.output ?? '')
-      return { summary: name === 'bash' ? `exit ${r.code}` : name === 'write_file' ? 'saved' : 'done', content: name === 'bash' ? `exit code ${r.code}\n${text}` : text, output: text.slice(-6000), code: r.code }
+      return { summary: name === 'bash' ? `exit ${r.code}` : r.code ? 'failed' : name === 'write_file' ? 'saved' : 'done', content: name === 'bash' ? `exit code ${r.code}\n${text}` : text, output: text.slice(-6000), code: r.code }
     }
     if (name === 'load_skill') {
       if (!workspace && OFFICE_SKILLS.has(String(args.name))) return { summary: String(args.name), content: `In this chat, ${args.name} files are created by the app from a file:NAME.${args.name} block. Do NOT write code and do NOT tell the user to use another website. Write the complete content in that block as described in your instructions.` }
@@ -218,7 +248,7 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
   // On hosts with a hard time limit (Vercel), finish cleanly before the platform kills the request.
   const deadline = deadlineMs ? setTimeout(() => { send(response, 'error', { error: 'This answer took longer than the server time limit. Try Nemotron Lightning, turn off Think, or ask for a shorter answer.' }); controller.abort() }, deadlineMs) : null
   const agent = Boolean(body.agent) && agentAvailable() && !hasImages
-  const workspace = agent ? `chat-${String(body.workspace ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'default'}` : null
+  const workspace = agent && localMode() ? 'local' : agent ? `chat-${String(body.workspace ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'default'}` : null
   const tools = [SKILL_TOOL, ...(body.tools !== false ? TOOLS : []), ...(agent ? AGENT_TOOLS : [])]
   const useTools = !hasImages && tools.length > 0
   const skills = (Array.isArray(body.skills) ? body.skills : []).filter((k) => typeof k?.name === 'string' && typeof k?.text === 'string').slice(0, 12).map((k) => ({ name: k.name.slice(0, 60), text: k.text.slice(0, 6000) }))
@@ -279,6 +309,18 @@ export async function handleChat(request, response, { apiKey, readJson, deadline
         let args = {}
         try { args = JSON.parse(call.args || '{}') } catch {}
         const id = call.id || `call_${step}_${i}`
+        // Desktop: ask the user before running a command or overwriting an existing file.
+        const needsOk = localMode() && workspace === 'local' && !body.autoApprove && (call.name === 'bash' || (call.name === 'write_file' && await fileExists(args.path)))
+        if (needsOk) {
+          send(response, 'approval', { id, name: call.name, input: call.name === 'write_file' ? { path: args.path, content: String(args.content ?? '').slice(0, 4000), overwrite: true } : args })
+          const allowed = await waitForApproval(id, controller.signal)
+          send(response, 'approval_done', { id, allowed })
+          if (!allowed) {
+            send(response, 'tool', { id, name: call.name, input: args, status: 'done', summary: 'denied', output: 'Denied by user', code: 1 })
+            convo.push({ role: 'tool', tool_call_id: id, content: 'The user DENIED this action. Do not retry it as-is; choose another approach or ask the user.' })
+            continue
+          }
+        }
         send(response, 'tool', { id, name: call.name, input: args, status: 'running' })
         const out = await runTool(call.name, args, controller.signal, workspace)
         send(response, 'tool', { id, name: call.name, input: call.name === 'write_file' ? { path: args.path, content: String(args.content ?? '').slice(0, 4000) } : args, status: 'done', summary: out.summary, sources: out.sources ?? [], output: out.output, code: out.code })

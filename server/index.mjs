@@ -1,8 +1,11 @@
+import path from 'node:path'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { cleanupOldProjects, handleAutoEdit } from './autoedit/projects.mjs'
 import { agentSystemPrompt, readAgentReply, validateIntent } from './editor-agent-core.mjs'
 import { handleLearning } from './learning/routes.mjs'
-import { agentAvailable, builtinSkillList, handleChat, serveWorkspaceFile } from './chat.mjs'
+import { agentAvailable, builtinSkillList, handleChat, localInfo, resolveApproval, serveWorkspaceFile } from './chat.mjs'
 
 const port = Number(process.env.NVIDIA_API_PORT || 3001)
 const model = process.env.NVIDIA_MODEL_ID || 'nvidia/nemotron-3-ultra-550b-a55b'
@@ -239,14 +242,34 @@ async function handleEditorAgent(request, response) {
   }
 }
 
+// Desktop app: serve the built web UI (dist/) from this same server when SERVE_STATIC is set.
+const STATIC_DIR = process.env.SERVE_STATIC ? path.resolve(process.env.SERVE_STATIC) : ''
+const STATIC_MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2', '.wasm': 'application/wasm' }
+async function serveStatic(url, response) {
+  let rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html'
+  let file = path.resolve(STATIC_DIR, rel)
+  if (!file.startsWith(STATIC_DIR)) { response.writeHead(403); response.end(); return }
+  let info = await stat(file).catch(() => null)
+  if (!info?.isFile()) { file = path.join(STATIC_DIR, 'index.html'); info = await stat(file).catch(() => null) } // SPA fallback
+  if (!info) { response.writeHead(404); response.end('Not found'); return }
+  response.writeHead(200, { 'content-type': STATIC_MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream', 'cache-control': file.endsWith('index.html') ? 'no-store' : 'public, max-age=31536000, immutable' })
+  createReadStream(file).pipe(response)
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+  if (STATIC_DIR && !url.pathname.startsWith('/api/') && request.method === 'GET') { await serveStatic(url, response); return }
   if (await handleAutoEdit(request, response, url, { isAllowedOrigin: isLocalOrigin })) return
   if (await handleLearning(request, response, url, { isAllowedOrigin: isLocalOrigin })) return
   if (url.pathname === '/api/platform/plan' && await handlePlatformPlan(request, response)) return
   if (url.pathname === '/api/platform/tasks' && await handlePlatformTask(request, response)) return
   if (await handlePlatformArtifact(request, response, url)) return
-  if (url.pathname === '/api/chat-config' && request.method === 'GET') { sendJson(response, 200, { agent: agentAvailable(), skills: builtinSkillList() }); return }
+  if (url.pathname === '/api/chat-config' && request.method === 'GET') { sendJson(response, 200, { agent: agentAvailable(), local: localInfo(), skills: builtinSkillList() }); return }
+  if (url.pathname === '/api/chat-approve' && request.method === 'POST') {
+    if (!isLocalOrigin(request.headers.origin)) { sendJson(response, 403, { error: 'Forbidden' }); return }
+    let b; try { b = await readJson(request, 4096) } catch (e) { sendJson(response, 400, { error: e.message }); return }
+    sendJson(response, 200, { ok: resolveApproval(b?.id, b?.allow) }); return
+  }
   if (url.pathname === '/api/chat-file' && request.method === 'GET') { await serveWorkspaceFile(url, response); return }
   if (url.pathname === '/api/chat' && request.method === 'POST') {
     if (!isLocalOrigin(request.headers.origin)) { sendJson(response, 403, { error: 'Chat is only available from the local app.' }); return }

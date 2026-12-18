@@ -9,7 +9,9 @@
     "admin": "node --env-file=.env server/admin/index.mjs",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "desktop": "cd desktop && npm install && npm start",
+    "desktop:build": "cd desktop && npm install && npm run dist"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.2.3",

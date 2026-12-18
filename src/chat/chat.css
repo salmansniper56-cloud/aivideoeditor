@@ -432,3 +432,11 @@
 .sa-media-item figcaption { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); font-size: 13px; color: var(--muted); }
 .sa-media-item figcaption span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sa-media-item figcaption a { display: inline-flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; font-weight: 600; }
+
+/* Desktop approvals (Allow / Deny) */
+.sa-approve { margin: 4px 0 14px; border: 1px solid rgba(167,139,250,.45); border-radius: 14px; background: rgba(139,92,246,.08); overflow: hidden; }
+.sa-approve-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: 14px; font-weight: 600; color: var(--text); }
+.sa-approve-head svg { color: var(--accent2); }
+.sa-approve-body { margin: 0; max-height: 220px; overflow: auto; padding: 10px 14px; background: #1a1918; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; color: #e7e5e4; white-space: pre-wrap; word-break: break-word; }
+.sa-approve-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; }
+.sa-app[data-theme='light'] .sa-approve-body { background: #f5f3ec; color: #29261b; }

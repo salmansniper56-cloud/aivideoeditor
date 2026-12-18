@@ -1,0 +1,27 @@
+{
+  "name": "salmanai-desktop",
+  "productName": "SalmanAI",
+  "version": "1.0.0",
+  "description": "SalmanAI desktop: AI chat and agent that works on files in a folder on your PC (NVIDIA Nemotron).",
+  "author": "Salman",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "prepare-app": "node prepare.cjs",
+    "start": "node prepare.cjs && electron .",
+    "dist": "node prepare.cjs && electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.salmanai.desktop",
+    "productName": "SalmanAI",
+    "directories": { "output": "release" },
+    "files": ["main.cjs", "preload.cjs", "setup.html", "app/**/*"],
+    "asar": false,
+    "win": { "target": "nsis" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "SalmanAI" }
+  }
+}

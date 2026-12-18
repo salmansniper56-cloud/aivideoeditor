@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>SalmanAI setup</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #262624; color: #f5f4ef; font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+  .card { width: min(520px, 92vw); padding: 32px; border: 1px solid rgba(255,255,255,.1); border-radius: 18px; background: #30302e; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
+  h1 { margin: 0 0 6px; font: 400 30px Georgia, serif; display: flex; align-items: center; gap: 10px; }
+  h1 span { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg,#8b5cf6,#22d3ee); display: inline-grid; place-items: center; font: 700 16px system-ui; color: #fff; }
+  p { color: #a3a09a; margin: 0 0 22px; }
+  label { display: block; font-weight: 600; margin: 16px 0 6px; }
+  small { display: block; color: #75726c; margin-top: 6px; }
+  input { width: 100%; padding: 11px 12px; border: 1px solid rgba(255,255,255,.14); border-radius: 10px; background: #1f1e1d; color: #fff; font: inherit; }
+  .row { display: flex; gap: 8px; } .row input { flex: 1; }
+  button { padding: 11px 16px; border: 1px solid rgba(255,255,255,.14); border-radius: 10px; background: transparent; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button.primary { width: 100%; margin-top: 26px; border: 0; background: #8b5cf6; }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: #fca5a5; margin-top: 12px; min-height: 1em; }
+  a { color: #c4b5fd; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1><span>✦</span>SalmanAI</h1>
+  <p>Set up once: your NVIDIA key and the folder SalmanAI may work in. It can read and change files only inside that folder, and asks before running commands.</p>
+  <label for="key">NVIDIA API key</label>
+  <input id="key" type="password" placeholder="nvapi-…" autocomplete="off" />
+  <small>Get one free at build.nvidia.com. It is stored only on this PC.</small>
+  <label for="folder">Working folder</label>
+  <div class="row"><input id="folder" readonly placeholder="Choose a folder…" /><button id="pick">Browse…</button></div>
+  <small>Tip: make a new folder like Documents\SalmanAI and put the files you want it to work on there.</small>
+  <button class="primary" id="save">Start SalmanAI</button>
+  <div class="err" id="err"></div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id)
+  window.salmanSetup.load().then((c) => { if (c.apiKey) $('key').value = c.apiKey; if (c.folder) $('folder').value = c.folder })
+  $('pick').onclick = async () => { const f = await window.salmanSetup.pickFolder(); if (f) $('folder').value = f }
+  $('save').onclick = async () => {
+    const apiKey = $('key').value.trim(); const folder = $('folder').value.trim()
+    if (!apiKey) return ($('err').textContent = 'Please paste your NVIDIA API key.')
+    if (!folder) return ($('err').textContent = 'Please choose a working folder.')
+    $('save').disabled = true; $('err').textContent = ''
+    const r = await window.salmanSetup.save({ apiKey, folder })
+    if (r && r.error) { $('err').textContent = r.error; $('save').disabled = false }
+  }
+</script>
+</body>
+</html>

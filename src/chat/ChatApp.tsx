@@ -7,7 +7,9 @@ import './chat.css'
 type ToolEvent = { id: string; name: string; input: Record<string, unknown>; status: 'running' | 'done'; summary?: string; sources?: { title: string; url: string }[]; output?: string; code?: number }
 type WsFile = { path: string; bytes: number }
 type Skill = { id: string; name: string; text: string; on: boolean }
-type Msg = { id: string; role: 'user' | 'assistant'; content: string; images?: string[]; files?: string[]; thinking?: string; tools?: ToolEvent[]; error?: string; streaming?: boolean; notice?: string; wsFiles?: { workspace: string; files: WsFile[] } }
+type Approval = { id: string; name: string; input: Record<string, unknown>; state: 'pending' | 'allowed' | 'denied' }
+type DesktopBridge = { changeFolder?: () => Promise<void>; openFolder?: () => void; openSettings?: () => void }
+type Msg = { approvals?: Approval[]; id: string; role: 'user' | 'assistant'; content: string; images?: string[]; files?: string[]; thinking?: string; tools?: ToolEvent[]; error?: string; streaming?: boolean; notice?: string; wsFiles?: { workspace: string; files: WsFile[] } }
 type Chat = { id: string; title: string; messages: Msg[]; updated: number; pinned?: boolean }
 type ArtifactRef = { msgId: string; index: number }
 
@@ -55,6 +57,9 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   const [webTools, setWebTools] = useState(() => localStorage.getItem('salmanai.web') !== '0')
   const [agentMode, setAgentMode] = useState(() => ls('salmanai.agent', '0') === '1')
   const [agentReady, setAgentReady] = useState<boolean | null>(null)
+  const [local, setLocal] = useState<{ folder: string; shell: string; platform: string } | null>(null)
+  const [autoApprove, setAutoApprove] = useState(() => ls('salmanai.autoApprove', '0') === '1')
+  const desktop = (window as unknown as { salmanDesktop?: DesktopBridge }).salmanDesktop
   const [builtin, setBuiltin] = useState<{ name: string; description: string }[]>([])
   const [style, setStyle] = useState(() => ls('salmanai.style', 'normal'))
   const [theme, setTheme] = useState(() => ls('salmanai.theme', 'dark'))
@@ -96,6 +101,8 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   useEffect(() => { localStorage.setItem('salmanai.thinking', thinking ? '1' : '0') }, [thinking])
   useEffect(() => { localStorage.setItem('salmanai.web', webTools ? '1' : '0') }, [webTools])
   useEffect(() => { localStorage.setItem('salmanai.agent', agentMode ? '1' : '0') }, [agentMode])
+  useEffect(() => { localStorage.setItem('salmanai.autoApprove', autoApprove ? '1' : '0') }, [autoApprove])
+  useEffect(() => { const on = () => setAutoApprove(true); window.addEventListener('salmanai-autoapprove', on); return () => window.removeEventListener('salmanai-autoapprove', on) }, [])
   // Close any open popover on outside click or Escape, like Claude's menus.
   useEffect(() => {
     const closeAll = () => { setPlusMenu(false); setModelMenu(false); setUserMenu(false); setChatMenu(false) }
@@ -108,7 +115,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
   useEffect(() => { localStorage.setItem('salmanai.style', style) }, [style])
   useEffect(() => { localStorage.setItem('salmanai.theme', theme) }, [theme])
   useEffect(() => { try { localStorage.setItem('salmanai.skills', JSON.stringify(skills)) } catch { /* full */ } }, [skills])
-  useEffect(() => { fetch('/api/chat-config').then((r) => r.ok ? r.json() : { agent: false }).then((j) => { setAgentReady(Boolean(j.agent)); setBuiltin(Array.isArray(j.skills) ? j.skills : []) }).catch(() => setAgentReady(false)) }, [])
+  useEffect(() => { fetch('/api/chat-config').then((r) => r.ok ? r.json() : { agent: false }).then((j) => { setAgentReady(Boolean(j.agent)); if (j.local) { setLocal(j.local); setAgentMode(true) }; setBuiltin(Array.isArray(j.skills) ? j.skills : []) }).catch(() => setAgentReady(false)) }, [])
   useEffect(() => {
     const el = scrollRef.current
     if (el && stickRef.current) el.scrollTop = el.scrollHeight
@@ -139,7 +146,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
       for (let attempt = 0; attempt < 40; attempt++) {
         const res = await fetch('/api/chat', {
           method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model, thinking, tools: webTools, agent: agentMode, workspace: chatId, style, skills: skills.filter((k) => k.on).map((k) => ({ name: k.name, text: k.text })), partial: attempt > 0 ? answer : undefined, messages: history.map((m) => ({ role: m.role, content: m.content, images: m.images })) }),
+          body: JSON.stringify({ model, thinking, tools: webTools, agent: agentMode, autoApprove, workspace: chatId, style, skills: skills.filter((k) => k.on).map((k) => ({ name: k.name, text: k.text })), partial: attempt > 0 ? answer : undefined, messages: history.map((m) => ({ role: m.role, content: m.content, images: m.images })) }),
         })
         if (!res.ok || !res.body) {
           const j = await res.json().catch(() => ({}))
@@ -184,6 +191,8 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
               })
               else if (ev === 'notice') patchMsg(chatId, assistantId, (m) => ({ ...m, notice: data.text }))
               else if (ev === 'files') patchMsg(chatId, assistantId, (m) => ({ ...m, wsFiles: data }))
+              else if (ev === 'approval') patchMsg(chatId, assistantId, (m) => ({ ...m, approvals: [...(m.approvals ?? []), { ...data, state: 'pending' }] }))
+              else if (ev === 'approval_done') patchMsg(chatId, assistantId, (m) => ({ ...m, approvals: (m.approvals ?? []).map((a) => a.id === data.id ? { ...a, state: data.allowed ? 'allowed' : 'denied' } : a) }))
               else if (ev === 'error') { failed = true; patchMsg(chatId, assistantId, (m) => ({ ...m, error: data.error })) }
             }
           }
@@ -203,7 +212,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
       patchMsg(chatId, assistantId, (m) => ({ ...m, streaming: false }))
       abortRef.current = null
     }
-  }, [model, thinking, webTools, agentMode, style, skills, patchMsg])
+  }, [model, thinking, webTools, agentMode, autoApprove, style, skills, patchMsg])
 
   const submit = useCallback(async (override?: string) => {
     const text = (override ?? input).trim()
@@ -325,6 +334,8 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
                 <button onClick={() => setWebTools(!webTools)}><Icon name="zoomIn" size={15} />Web search<i className={`sa-switch sm ${webTools ? 'on' : ''}`}><i /></i></button>
                 <button onClick={() => setThinking(!thinking)}><Icon name="sparkles" size={15} />Extended thinking<i className={`sa-switch sm ${thinking ? 'on' : ''}`}><i /></i></button>
                 <button onClick={() => setAgentMode(!agentMode)} title={agentReady === false ? 'Agent runner not connected yet' : ''}><Icon name="zap" size={15} />Agent mode<i className={`sa-switch sm ${agentMode ? 'on' : ''}`}><i /></i></button>
+                {local && <button onClick={() => setAutoApprove(!autoApprove)}><Icon name="shield" size={15} />Ask before running<i className={`sa-switch sm ${!autoApprove ? 'on' : ''}`}><i /></i></button>}
+                {local && desktop?.changeFolder && <button onClick={() => { setPlusMenu(false); void desktop.changeFolder?.() }}><Icon name="folder" size={15} />Change folder <small>{local.folder.split(/[\\/]/).pop()}</small></button>}
                 <button onClick={() => { setPlusMenu(false); setSkillsOpen(true) }}><Icon name="layers" size={15} />Skills <small>{builtin.length + skills.filter((k) => k.on).length}</small></button>
                 <div className="sa-pop-label">Style</div>
                 {STYLES.map((st) => <button key={st.id} onClick={() => { setStyle(st.id); setPlusMenu(false) }}><span className="sa-pop-text"><b>{st.name}</b><small>{st.desc}</small></span>{style === st.id && <Icon name="check" size={14} />}</button>)}
@@ -471,6 +482,7 @@ export default function ChatApp({ onNavigate }: { onNavigate: (hash: string) => 
                 <div className="sa-info-card">
                   <div className="sa-info-h">Model</div>
                   <div className="sa-info-row"><Icon name="sparkles" size={15} />{currentModel.name}<small>{thinking ? 'Extended' : 'Standard'}</small></div>
+                  {local && <div className="sa-info-row"><Icon name="folder" size={15} />Folder<small title={local.folder}>{local.folder}</small></div>}
                   <div className="sa-info-row"><Icon name="zap" size={15} />Agent mode<small>{agentMode ? (agentReady ? 'On' : 'Not connected') : 'Off'}</small></div>
                   <div className="sa-info-sep" />
                   <div className="sa-info-h">Used in this session</div>
@@ -572,6 +584,7 @@ function AssistantMsg({ m, last, onRetry, onOpen }: { m: Msg; last: boolean; onR
           </div>
         )}
         {m.notice && <div className="sa-notice"><Icon name="alert" size={14} />{m.notice}</div>}
+        {m.approvals?.filter((a) => a.state === 'pending').map((a) => <ApprovalCard key={a.id} a={a} />)}
         {m.tools?.filter((t) => ['bash', 'write_file', 'read_file', 'list_files'].includes(t.name)).length ? (
           <div className="sa-steps">{m.tools.filter((t) => ['bash', 'write_file', 'read_file', 'list_files'].includes(t.name)).map((t) => <AgentStep key={t.id} t={t} />)}</div>
         ) : null}
@@ -771,5 +784,26 @@ function WorkspaceFiles({ ws, files }: { ws: string; files: WsFile[] }) {
         ))}
       </div>
     </>
+  )
+}
+
+function ApprovalCard({ a }: { a: Approval }) {
+  const [sent, setSent] = useState(false)
+  const answer = async (allow: boolean, always = false) => {
+    setSent(true)
+    if (always) { try { localStorage.setItem('salmanai.autoApprove', '1') } catch { /* ignore */ } window.dispatchEvent(new Event('salmanai-autoapprove')) }
+    await fetch('/api/chat-approve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: a.id, allow }) }).catch(() => setSent(false))
+  }
+  const isCmd = a.name === 'bash'
+  return (
+    <div className="sa-approve">
+      <div className="sa-approve-head"><Icon name="shield" size={15} />{isCmd ? 'Allow SalmanAI to run this command on your PC?' : `Allow SalmanAI to overwrite ${String(a.input.path ?? '')}?`}</div>
+      <pre className="sa-approve-body">{isCmd ? String(a.input.command ?? '') : String(a.input.content ?? '')}</pre>
+      <div className="sa-approve-actions">
+        <button className="sa-btn-ghost" disabled={sent} onClick={() => void answer(false)}>Deny</button>
+        <button className="sa-btn-ghost" disabled={sent} onClick={() => void answer(true, true)}>Always allow</button>
+        <button className="sa-btn" disabled={sent} onClick={() => void answer(true)}>Allow</button>
+      </div>
+    </div>
   )
 }
