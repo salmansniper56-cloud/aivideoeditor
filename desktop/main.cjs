@@ -58,6 +58,7 @@ async function startServer() {
       NVIDIA_API_PORT: String(port),
       LOCAL_WORKSPACE: cfg.folder || '',
       SERVE_STATIC: path.join(APP_DIR, 'dist'),
+      SKILLS_DIR: path.join(APP_DIR, 'skills'),
       LEARNING_ENABLED: 'false',
     },
   })
